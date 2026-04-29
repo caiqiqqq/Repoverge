@@ -1,0 +1,612 @@
+@import "tailwindcss";
+@import "streamdown/styles.css";
+@import "@xterm/xterm/css/xterm.css";
+
+@theme {
+  --color-background: #1a1a1a;
+  --color-foreground: #e8e8e6;
+  --color-card: #222222;
+  --color-card-foreground: #e8e8e6;
+  --color-popover: #2a2a2a;
+  --color-popover-foreground: #e8e8e6;
+  --color-primary: #d97706;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #2e2e2e;
+  --color-secondary-foreground: #e8e8e6;
+  --color-muted: #262626;
+  --color-muted-foreground: #9a9a94;
+  --color-accent: #2e2e2e;
+  --color-accent-foreground: #e8e8e6;
+  --color-destructive: #ef4444;
+  --color-destructive-foreground: #ffffff;
+  --color-border: #3a3a38;
+  --color-input: #333332;
+  --color-ring: #d97706;
+  --radius: 0.5rem;
+  --font-sans: var(--vibe-font-sans);
+  --font-mono: var(--vibe-font-mono);
+}
+
+:root,
+html[data-vibe-theme="light"] {
+  color-scheme: light;
+  --vibe-font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --vibe-font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --vibe-bg: #eeeff3;
+  --vibe-surface: #ffffff;
+  --vibe-surface-elevated: #ffffff;
+  --vibe-surface-soft: rgba(15, 23, 36, 0.06);
+  --vibe-surface-canvas: #eceef2;
+  --vibe-surface-chip: rgba(255, 255, 255, 0.72);
+  --vibe-surface-chip-hover: rgba(15, 23, 36, 0.08);
+  --vibe-surface-status: rgba(255, 255, 255, 0.92);
+  --vibe-surface-settings: #ffffff;
+  --vibe-border: rgba(15, 23, 36, 0.08);
+  --vibe-border-strong: rgba(15, 23, 36, 0.14);
+  --vibe-border-soft: rgba(15, 23, 36, 0.06);
+  --vibe-border-subtle: rgba(15, 23, 36, 0.06);
+  --vibe-session-divider: rgba(15, 23, 36, 0.045);
+  --vibe-text-primary: #0e1118;
+  --vibe-text-body: rgba(17, 20, 28, 0.85);
+  --vibe-text-secondary: rgba(17, 20, 28, 0.75);
+  --vibe-text-muted: rgba(17, 20, 28, 0.7);
+  --vibe-text-dim: rgba(17, 20, 28, 0.6);
+  --vibe-text-faint: rgba(17, 20, 28, 0.5);
+  --vibe-text-ghost: rgba(17, 20, 28, 0.35);
+  --vibe-accent: rgba(45, 93, 170, 0.7);
+  --vibe-message-accent: rgb(46, 131, 157);
+  --vibe-tool-web-title: #0f5a73;
+  --vibe-tool-web-meta: rgba(15, 90, 115, 0.9);
+  --vibe-tool-web-link: #0b4d63;
+  --vibe-code-comment: rgba(17, 20, 28, 0.48);
+  --vibe-code-punctuation: rgba(17, 20, 28, 0.62);
+  --vibe-code-string: #2f7d4a;
+  --vibe-code-number: #4b6fb3;
+  --vibe-terminal-bg: #fbfbfc;
+  --vibe-terminal-fg: #11141c;
+  --vibe-terminal-cursor: rgb(46, 131, 157);
+  --vibe-terminal-cursor-accent: #fbfbfc;
+  --vibe-terminal-selection: rgba(46, 131, 157, 0.18);
+  --vibe-terminal-black: #1f2937;
+  --vibe-terminal-red: #d9485f;
+  --vibe-terminal-green: #2f7d4a;
+  --vibe-terminal-yellow: #9a6a12;
+  --vibe-terminal-blue: #356fd6;
+  --vibe-terminal-magenta: #8a54d8;
+  --vibe-terminal-cyan: #2e839d;
+  --vibe-terminal-white: #eef2f7;
+  --vibe-terminal-bright-black: #6b7280;
+  --vibe-terminal-bright-red: #ef6b7d;
+  --vibe-terminal-bright-green: #4d9966;
+  --vibe-terminal-bright-yellow: #b9851b;
+  --vibe-terminal-bright-blue: #5b8ef0;
+  --vibe-terminal-bright-magenta: #a176f2;
+  --vibe-terminal-bright-cyan: #4ea2bc;
+  --vibe-terminal-bright-white: #ffffff;
+  --vibe-user-bubble-bg: color-mix(in srgb, #ffffff 86%, rgba(46, 131, 157, 0.12));
+  --vibe-user-bubble-border: color-mix(in srgb, rgba(46, 131, 157, 0.24) 70%, rgba(15, 23, 36, 0.08));
+  --vibe-user-avatar-bg: color-mix(in srgb, #ffffff 78%, rgba(46, 131, 157, 0.18));
+  --vibe-user-avatar-border: color-mix(in srgb, rgba(46, 131, 157, 0.28) 76%, rgba(15, 23, 36, 0.1));
+  --vibe-user-avatar-color: rgb(46, 131, 157);
+  --vibe-composer-bg: #ffffff;
+  --vibe-composer-border: color-mix(in srgb, var(--vibe-border-strong) 72%, #ffffff);
+  --vibe-composer-focus-border: color-mix(in srgb, rgba(15, 23, 36, 0.16) 92%, #ffffff);
+  --vibe-composer-toolbar-bg: color-mix(in srgb, #ffffff 88%, rgba(15, 23, 36, 0.08));
+  --vibe-composer-control-bg: color-mix(in srgb, #ffffff 90%, rgba(15, 23, 36, 0.06));
+  --vibe-composer-control-hover-bg: color-mix(in srgb, #ffffff 84%, rgba(15, 23, 36, 0.08));
+  --vibe-composer-control-border: color-mix(in srgb, var(--vibe-border-strong) 80%, transparent);
+  --vibe-composer-attachment-bg: color-mix(in srgb, #ffffff 90%, rgba(15, 23, 36, 0.06));
+  --vibe-composer-option-active-bg: #4d8ff0;
+  --vibe-composer-option-active-text: #ffffff;
+}
+
+html[data-vibe-theme="dark"] {
+  color-scheme: dark;
+  --vibe-bg: #252523;
+  --vibe-surface: #252523;
+  --vibe-surface-elevated: #1e1e1e;
+  --vibe-surface-soft: #2e2e2c;
+  --vibe-surface-canvas: #181816;
+  --vibe-surface-chip: #1f1f1d;
+  --vibe-surface-chip-hover: #2a2a28;
+  --vibe-surface-status: #202020;
+  --vibe-surface-settings: #1e1e1c;
+  --vibe-border: #3a3a38;
+  --vibe-border-strong: #4a4a44;
+  --vibe-border-soft: #2b2b29;
+  --vibe-border-subtle: #343432;
+  --vibe-session-divider: #343432;
+  --vibe-text-primary: #e8e8e6;
+  --vibe-text-body: #d4d4d0;
+  --vibe-text-secondary: #c0c0bc;
+  --vibe-text-muted: #9a9a94;
+  --vibe-text-dim: #7a7a74;
+  --vibe-text-faint: #5a5a54;
+  --vibe-text-ghost: #4a4a44;
+  --vibe-accent: #f59e0b;
+  --vibe-message-accent: rgb(46, 131, 157);
+  --vibe-tool-web-title: #9fe6f7;
+  --vibe-tool-web-meta: rgba(159, 230, 247, 0.82);
+  --vibe-tool-web-link: #c2f2ff;
+  --vibe-code-comment: #5a5a54;
+  --vibe-code-punctuation: #8f8f88;
+  --vibe-code-string: #9bc99a;
+  --vibe-code-number: #b5c9f5;
+  --vibe-terminal-bg: #181816;
+  --vibe-terminal-fg: #e8e8e6;
+  --vibe-terminal-cursor: #f59e0b;
+  --vibe-terminal-cursor-accent: #181816;
+  --vibe-terminal-selection: rgba(245, 158, 11, 0.25);
+  --vibe-terminal-black: #1b1b19;
+  --vibe-terminal-red: #f87171;
+  --vibe-terminal-green: #4ade80;
+  --vibe-terminal-yellow: #facc15;
+  --vibe-terminal-blue: #60a5fa;
+  --vibe-terminal-magenta: #c084fc;
+  --vibe-terminal-cyan: #22d3ee;
+  --vibe-terminal-white: #f5f5f4;
+  --vibe-terminal-bright-black: #6b7280;
+  --vibe-terminal-bright-red: #fca5a5;
+  --vibe-terminal-bright-green: #86efac;
+  --vibe-terminal-bright-yellow: #fde047;
+  --vibe-terminal-bright-blue: #93c5fd;
+  --vibe-terminal-bright-magenta: #d8b4fe;
+  --vibe-terminal-bright-cyan: #67e8f9;
+  --vibe-terminal-bright-white: #ffffff;
+  --vibe-user-bubble-bg: rgba(46, 131, 157, 0.12);
+  --vibe-user-bubble-border: rgba(46, 131, 157, 0.26);
+  --vibe-user-avatar-bg: rgba(46, 131, 157, 0.18);
+  --vibe-user-avatar-border: rgba(46, 131, 157, 0.28);
+  --vibe-user-avatar-color: #d7edf3;
+  --vibe-composer-bg: #1e1e1e;
+  --vibe-composer-border: #4a4a44;
+  --vibe-composer-focus-border: #f59e0b;
+  --vibe-composer-toolbar-bg: #252527;
+  --vibe-composer-control-bg: #212123;
+  --vibe-composer-control-hover-bg: #2a2a2d;
+  --vibe-composer-control-border: #3a3a38;
+  --vibe-composer-attachment-bg: #232326;
+  --vibe-composer-option-active-bg: rgba(245, 158, 11, 0.16);
+  --vibe-composer-option-active-text: #f3d49a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-vibe-theme]) {
+    --vibe-bg: #252523;
+    --vibe-surface: #252523;
+    --vibe-surface-elevated: #1e1e1e;
+    --vibe-surface-soft: #2e2e2c;
+    --vibe-surface-canvas: #181816;
+    --vibe-surface-chip: #1f1f1d;
+    --vibe-surface-chip-hover: #2a2a28;
+    --vibe-surface-status: #202020;
+    --vibe-surface-settings: #1e1e1c;
+    --vibe-border: #3a3a38;
+    --vibe-border-strong: #4a4a44;
+    --vibe-border-soft: #2b2b29;
+    --vibe-border-subtle: #343432;
+    --vibe-session-divider: #343432;
+    --vibe-text-primary: #e8e8e6;
+    --vibe-text-body: #d4d4d0;
+    --vibe-text-secondary: #c0c0bc;
+    --vibe-text-muted: #9a9a94;
+    --vibe-text-dim: #7a7a74;
+    --vibe-text-faint: #5a5a54;
+    --vibe-text-ghost: #4a4a44;
+    --vibe-accent: #f59e0b;
+    --vibe-message-accent: rgb(46, 131, 157);
+    --vibe-tool-web-title: #9fe6f7;
+    --vibe-tool-web-meta: rgba(159, 230, 247, 0.82);
+    --vibe-tool-web-link: #c2f2ff;
+    --vibe-code-comment: #5a5a54;
+    --vibe-code-punctuation: #8f8f88;
+    --vibe-code-string: #9bc99a;
+    --vibe-code-number: #b5c9f5;
+    --vibe-terminal-bg: #181816;
+    --vibe-terminal-fg: #e8e8e6;
+    --vibe-terminal-cursor: #f59e0b;
+    --vibe-terminal-cursor-accent: #181816;
+    --vibe-terminal-selection: rgba(245, 158, 11, 0.25);
+    --vibe-terminal-black: #1b1b19;
+    --vibe-terminal-red: #f87171;
+    --vibe-terminal-green: #4ade80;
+    --vibe-terminal-yellow: #facc15;
+    --vibe-terminal-blue: #60a5fa;
+    --vibe-terminal-magenta: #c084fc;
+    --vibe-terminal-cyan: #22d3ee;
+    --vibe-terminal-white: #f5f5f4;
+    --vibe-terminal-bright-black: #6b7280;
+    --vibe-terminal-bright-red: #fca5a5;
+    --vibe-terminal-bright-green: #86efac;
+    --vibe-terminal-bright-yellow: #fde047;
+    --vibe-terminal-bright-blue: #93c5fd;
+    --vibe-terminal-bright-magenta: #d8b4fe;
+    --vibe-terminal-bright-cyan: #67e8f9;
+    --vibe-terminal-bright-white: #ffffff;
+    --vibe-user-bubble-bg: rgba(46, 131, 157, 0.12);
+    --vibe-user-bubble-border: rgba(46, 131, 157, 0.26);
+    --vibe-user-avatar-bg: rgba(46, 131, 157, 0.18);
+    --vibe-user-avatar-border: rgba(46, 131, 157, 0.28);
+    --vibe-user-avatar-color: #d7edf3;
+    --vibe-composer-bg: #1e1e1e;
+    --vibe-composer-border: #4a4a44;
+    --vibe-composer-focus-border: #f59e0b;
+    --vibe-composer-toolbar-bg: #252527;
+    --vibe-composer-control-bg: #212123;
+    --vibe-composer-control-hover-bg: #2a2a2d;
+    --vibe-composer-control-border: #3a3a38;
+    --vibe-composer-attachment-bg: #232326;
+    --vibe-composer-option-active-bg: rgba(245, 158, 11, 0.16);
+    --vibe-composer-option-active-text: #f3d49a;
+  }
+}
+
+html[data-vibe-font="inter"] {
+  --vibe-font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+}
+
+html[data-vibe-font="pingfang"] {
+  --vibe-font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", ui-sans-serif, system-ui, sans-serif;
+}
+
+html[data-vibe-font="system"] {
+  --vibe-font-sans: ui-sans-serif, system-ui, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+html {
+  background-color: var(--vibe-bg);
+}
+
+body {
+  background-color: var(--vibe-bg);
+  color: var(--vibe-text-primary);
+  font-family: var(--vibe-font-sans);
+}
+
+.vibe-markdown {
+  color: var(--vibe-text-secondary);
+}
+
+.vibe-markdown [data-streamdown="code-block"] {
+  margin-block: 0.75rem;
+  border-color: var(--vibe-border);
+  background: var(--vibe-surface-elevated);
+}
+
+.vibe-markdown [data-streamdown="code-block-header"] {
+  color: var(--vibe-text-dim);
+}
+
+.vibe-markdown [data-streamdown="code-block-body"] {
+  background: var(--vibe-surface-elevated);
+  color: var(--vibe-text-secondary);
+}
+
+.vibe-markdown [data-streamdown="table"] {
+  font-size: 12px;
+}
+
+.vibe-markdown [data-streamdown="table-header-cell"] {
+  background: var(--vibe-surface-soft);
+  color: var(--vibe-text-secondary);
+  border-color: var(--vibe-border);
+}
+
+.vibe-markdown [data-streamdown="table-cell"] {
+  color: var(--vibe-text-muted);
+  border-color: var(--vibe-border);
+}
+
+* {
+  border-color: var(--color-border);
+}
+
+[data-sonner-toaster] {
+  pointer-events: none;
+}
+
+[data-sonner-toast],
+[data-sonner-toast] *,
+[data-sonner-toast] [data-button],
+[data-sonner-toast] [data-close-button] {
+  pointer-events: auto;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-muted-foreground);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-foreground);
+}
+
+.repo-settings-backdrop {
+  backdrop-filter: blur(14px);
+}
+
+.repo-settings-dialog {
+  --repo-settings-shell-bg:
+    radial-gradient(circle at top left, rgba(255, 255, 255, 0.96), transparent 26%),
+    linear-gradient(180deg, #f7f8fb 0%, #f2f4f8 100%);
+  --repo-settings-sidebar-bg:
+    radial-gradient(circle at top left, rgba(255, 255, 255, 0.96), transparent 24%),
+    linear-gradient(180deg, #f3f5f8 0%, #eceef2 100%);
+  --repo-settings-nav-hover-bg: rgba(255, 255, 255, 0.58);
+  --repo-settings-nav-active-border: rgba(77, 153, 255, 0.28);
+  --repo-settings-nav-active-bg: linear-gradient(180deg, rgba(77, 153, 255, 0.16) 0%, rgba(77, 153, 255, 0.1) 100%);
+  --repo-settings-nav-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --repo-settings-nav-icon-border: rgba(15, 23, 36, 0.08);
+  --repo-settings-nav-icon-bg: rgba(255, 255, 255, 0.86);
+  --repo-settings-nav-icon-color: rgba(17, 20, 28, 0.6);
+  --repo-settings-panel-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 249, 252, 0.98) 100%);
+  --repo-settings-panel-shadow: 0 14px 34px rgba(65, 46, 20, 0.08);
+  --repo-settings-segmented-bg: rgba(15, 23, 36, 0.05);
+  --repo-settings-segment-hover-border: rgba(15, 23, 36, 0.1);
+  --repo-settings-segment-hover-bg: rgba(255, 255, 255, 0.72);
+  --repo-settings-segment-active-border: rgba(77, 153, 255, 0.28);
+  --repo-settings-segment-active-bg: linear-gradient(180deg, rgba(77, 153, 255, 0.16) 0%, rgba(77, 153, 255, 0.1) 100%);
+  --repo-settings-segment-active-color: rgba(45, 93, 170, 0.92);
+  --repo-settings-segment-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  --repo-settings-segment-icon-color: rgba(45, 93, 170, 0.8);
+  --repo-settings-neutral-icon-border: #d2cbbe;
+  --repo-settings-neutral-icon-bg: #f6f1e7;
+  --repo-settings-neutral-icon-text: #6a5f50;
+  --repo-settings-note-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+html[data-vibe-theme="dark"] .repo-settings-dialog {
+  --repo-settings-shell-bg:
+    radial-gradient(circle at top left, rgba(255, 255, 255, 0.03), transparent 24%),
+    linear-gradient(180deg, #232321 0%, #1d1d1b 100%);
+  --repo-settings-sidebar-bg:
+    radial-gradient(circle at top left, rgba(255, 255, 255, 0.03), transparent 22%),
+    linear-gradient(180deg, #272725 0%, #20201e 100%);
+  --repo-settings-nav-hover-bg: rgba(255, 255, 255, 0.04);
+  --repo-settings-nav-active-border: rgba(96, 165, 250, 0.24);
+  --repo-settings-nav-active-bg: linear-gradient(180deg, rgba(96, 165, 250, 0.12) 0%, rgba(96, 165, 250, 0.08) 100%);
+  --repo-settings-nav-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --repo-settings-nav-icon-border: rgba(255, 255, 255, 0.08);
+  --repo-settings-nav-icon-bg: rgba(255, 255, 255, 0.04);
+  --repo-settings-nav-icon-color: #9a9a94;
+  --repo-settings-panel-bg: linear-gradient(180deg, rgba(37, 37, 35, 0.96) 0%, rgba(29, 29, 27, 0.98) 100%);
+  --repo-settings-panel-shadow: 0 14px 34px rgba(0, 0, 0, 0.24);
+  --repo-settings-segmented-bg: rgba(255, 255, 255, 0.04);
+  --repo-settings-segment-hover-border: rgba(255, 255, 255, 0.08);
+  --repo-settings-segment-hover-bg: rgba(255, 255, 255, 0.05);
+  --repo-settings-segment-active-border: rgba(96, 165, 250, 0.24);
+  --repo-settings-segment-active-bg: linear-gradient(180deg, rgba(96, 165, 250, 0.14) 0%, rgba(96, 165, 250, 0.08) 100%);
+  --repo-settings-segment-active-color: #c7dcff;
+  --repo-settings-segment-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --repo-settings-segment-icon-color: #9ec5ff;
+  --repo-settings-neutral-icon-border: rgba(255, 255, 255, 0.08);
+  --repo-settings-neutral-icon-bg: rgba(255, 255, 255, 0.05);
+  --repo-settings-neutral-icon-text: #d4d4d0;
+  --repo-settings-note-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.repo-settings-shell {
+  background: var(--repo-settings-shell-bg);
+}
+
+.repo-settings-sidebar {
+  background: var(--repo-settings-sidebar-bg);
+}
+
+.repo-settings-nav-button {
+  border-color: transparent;
+  background: transparent;
+}
+
+.repo-settings-nav-button:hover {
+  border-color: var(--vibe-border);
+  background: var(--repo-settings-nav-hover-bg);
+}
+
+.repo-settings-nav-button[data-active="true"] {
+  border-color: var(--repo-settings-nav-active-border);
+  background: var(--repo-settings-nav-active-bg);
+  box-shadow: var(--repo-settings-nav-active-shadow);
+}
+
+.repo-settings-nav-icon {
+  display: inline-flex;
+  height: 28px;
+  width: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--repo-settings-nav-icon-border);
+  background: var(--repo-settings-nav-icon-bg);
+  color: var(--repo-settings-nav-icon-color);
+}
+
+.repo-settings-panel {
+  background: var(--repo-settings-panel-bg);
+  box-shadow: var(--repo-settings-panel-shadow);
+}
+
+.repo-settings-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.repo-settings-field-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.repo-settings-field-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--vibe-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.repo-settings-field-title svg {
+  color: var(--vibe-text-dim);
+}
+
+.repo-settings-field-description {
+  margin-top: 6px;
+  color: var(--vibe-text-dim);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.repo-settings-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 4px;
+  border: 1px solid var(--vibe-border);
+  border-radius: 999px;
+  background: var(--repo-settings-segmented-bg);
+}
+
+.repo-settings-segmented-button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  padding: 5px 13px;
+  color: var(--vibe-text-dim);
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.repo-settings-segmented-button:hover {
+  border-color: var(--repo-settings-segment-hover-border);
+  background: var(--repo-settings-segment-hover-bg);
+  color: var(--vibe-text-primary);
+}
+
+.repo-settings-segmented-button[data-active="true"] {
+  border-color: var(--repo-settings-segment-active-border);
+  background: var(--repo-settings-segment-active-bg);
+  color: var(--repo-settings-segment-active-color);
+  box-shadow: var(--repo-settings-segment-active-shadow);
+}
+
+.repo-settings-segment-icon {
+  display: inline-flex;
+  height: 22px;
+  width: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+
+.repo-settings-segment-icon svg {
+  color: var(--repo-settings-segment-icon-color);
+}
+
+.repo-settings-segment-icon--neutral {
+  border-color: var(--repo-settings-neutral-icon-border);
+  background: var(--repo-settings-neutral-icon-bg);
+  color: var(--repo-settings-neutral-icon-text);
+}
+
+.repo-settings-segment-icon[data-theme-kind="system"] {
+  border-color: rgba(77, 153, 255, 0.22);
+  background: rgba(77, 153, 255, 0.14);
+}
+
+.repo-settings-segment-icon[data-theme-kind="light"] {
+  border-color: rgba(215, 120, 20, 0.18);
+  background: rgba(215, 120, 20, 0.12);
+}
+
+.repo-settings-segment-icon[data-theme-kind="light"] svg {
+  color: rgba(215, 120, 20, 0.9);
+}
+
+.repo-settings-segment-icon[data-theme-kind="dark"] {
+  border-color: rgba(17, 20, 28, 0.14);
+  background: rgba(17, 20, 28, 0.86);
+}
+
+.repo-settings-segment-icon[data-theme-kind="dark"] svg {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.repo-settings-note {
+  box-shadow: var(--repo-settings-note-shadow);
+}
+
+.vibe-composer-shell {
+  background: var(--vibe-composer-bg);
+  border-color: var(--vibe-composer-border);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.vibe-composer-shell:focus-within {
+  border-color: var(--vibe-composer-focus-border);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vibe-composer-focus-border) 18%, transparent);
+}
+
+.vibe-composer-divider {
+  border-color: var(--vibe-composer-border);
+}
+
+.vibe-composer-toolbar {
+  background: var(--vibe-composer-toolbar-bg);
+}
+
+.vibe-composer-control {
+  border-color: var(--vibe-composer-control-border);
+  background: var(--vibe-composer-control-bg);
+}
+
+.vibe-composer-control:hover,
+.vibe-composer-control:focus-within {
+  border-color: var(--vibe-composer-border);
+  background: var(--vibe-composer-control-hover-bg);
+}
+
+.vibe-composer-card {
+  border-color: var(--vibe-composer-control-border);
+  background: var(--vibe-composer-attachment-bg);
+}
+
+.vibe-composer-menu {
+  border-color: var(--vibe-composer-control-border);
+  background: var(--vibe-surface-elevated);
+}
+
+.vibe-composer-menu-option[data-active="true"] {
+  background: var(--vibe-composer-option-active-bg);
+  color: var(--vibe-composer-option-active-text);
+}
+
+@media (max-width: 960px) {
+  .repo-settings-field {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .repo-settings-segmented {
+    justify-content: flex-start;
+  }
+}
