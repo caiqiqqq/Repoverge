@@ -1,6 +1,7 @@
 "use client"
 
 import { memo, useState, useEffect, useRef, useCallback, useMemo } from "react"
+import Ansi from "ansi-to-react"
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter"
 import {
   Send,
@@ -149,6 +150,45 @@ const MemoizedMarkdownContent = memo(
   MarkdownContent,
   (prev, next) => prev.content === next.content && prev.streaming === next.streaming
 )
+
+function normalizeAnsiOutput(output: string): string {
+  if (!output) return output
+
+  const hasEscapedAnsi =
+    output.includes("\\u001b") ||
+    output.includes("\\u001B") ||
+    output.includes("\\x1b") ||
+    output.includes("\\x1B") ||
+    output.includes("\\u009b") ||
+    output.includes("\\u009B")
+
+  if (!hasEscapedAnsi) return output
+
+  return output
+    .replace(/\\u001b/gi, "\u001b")
+    .replace(/\\x1b/gi, "\u001b")
+    .replace(/\\u009b/gi, "\u009b")
+}
+
+function AnsiOutputBlock({
+  output,
+  containerClassName,
+  preClassName,
+}: {
+  output: string
+  containerClassName?: string
+  preClassName?: string
+}) {
+  const normalizedOutput = useMemo(() => normalizeAnsiOutput(output), [output])
+
+  return (
+    <div className={containerClassName}>
+      <pre className={cn("whitespace-pre-wrap break-words", preClassName)}>
+        <Ansi>{normalizedOutput}</Ansi>
+      </pre>
+    </div>
+  )
+}
 
 function parseAttachments(val: unknown): string[] {
   if (Array.isArray(val)) return val
@@ -2290,9 +2330,11 @@ function ProcessEventRow({
                   {command.command}
                 </pre>
                 {(command.stdout || command.stderr) && (
-                  <pre className="max-h-[200px] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--vibe-border)] bg-[var(--vibe-surface-canvas)] px-3 py-2 font-mono text-[11px] leading-5 text-[var(--vibe-text-muted)]">
-                    {command.stdout}{command.stdout && command.stderr ? "\n" : ""}{command.stderr}
-                  </pre>
+                  <AnsiOutputBlock
+                    output={`${command.stdout ?? ""}${command.stdout && command.stderr ? "\n" : ""}${command.stderr ?? ""}`}
+                    containerClassName="max-h-[200px] overflow-y-auto rounded-lg border border-[var(--vibe-border)] bg-[var(--vibe-surface-canvas)] px-3 py-2"
+                    preClassName="font-mono text-[11px] leading-5 text-[var(--vibe-text-muted)]"
+                  />
                 )}
               </div>
             )}
@@ -2382,17 +2424,20 @@ function ProcessEventRow({
                     <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--vibe-text-ghost)]">
                       {toolInfo.isToolResult ? "调用结果" : "实时输出"}
                     </p>
-                    <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-[var(--vibe-text-muted)]">
-                      {effectiveOutput}
-                    </pre>
+                    <AnsiOutputBlock
+                      output={effectiveOutput}
+                      preClassName="font-mono text-[11px] leading-5 text-[var(--vibe-text-muted)]"
+                    />
                   </div>
                 )}
                 {!isToolRow && effectiveOutput && (
                   <div className="rounded-lg border border-[var(--vibe-border)] bg-[var(--vibe-surface-canvas)] px-3 py-2">
                     <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--vibe-text-ghost)]">工具输出</p>
-                    <pre className="max-h-[220px] overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-[var(--vibe-text-muted)]">
-                      {effectiveOutput}
-                    </pre>
+                    <AnsiOutputBlock
+                      output={effectiveOutput}
+                      containerClassName="max-h-[220px] overflow-y-auto"
+                      preClassName="font-mono text-[11px] leading-5 text-[var(--vibe-text-muted)]"
+                    />
                   </div>
                 )}
               </div>
