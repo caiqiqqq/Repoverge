@@ -1160,6 +1160,14 @@ function GitPanelComponent({
     void fetchGitSuggestions()
   }, [fetchGitSuggestions, mergeDisabled])
 
+  const handleRefresh = useCallback(() => {
+    void fetchStatus(null, { force: true })
+    void fetchGitSuggestions({ force: true })
+    if (selectedEntry) {
+      void fetchDiff(selectedEntry, { force: true })
+    }
+  }, [fetchDiff, fetchGitSuggestions, fetchStatus, selectedEntry])
+
   const selectedFileActions =
     selectedEntry?.type === "file"
       ? selectedEntry.section === "working"
@@ -1386,7 +1394,7 @@ function GitPanelComponent({
               取消合并
             </button>
             <button
-              onClick={() => fetchStatus()}
+              onClick={handleRefresh}
               disabled={loading}
               className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-transparent bg-[var(--vibe-surface)] text-[var(--vibe-text-faint)] transition-colors hover:border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-chip-hover)] hover:text-[var(--vibe-text-secondary)] disabled:opacity-50"
               title="刷新"
