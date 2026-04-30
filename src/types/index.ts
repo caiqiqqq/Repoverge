@@ -92,7 +92,20 @@ export interface FileChange {
 
 export interface ChatEvent {
   id: string
-  kind: "text" | "thinking" | "progress" | "command" | "file" | "tool" | "tool_use" | "tool_result" | "skill"
+  kind:
+    | "text"
+    | "thinking"
+    | "progress"
+    | "command"
+    | "file"
+    | "tool"
+    | "tool_use"
+    | "tool_result"
+    | "permission"
+    | "completion"
+    | "status"
+    | "error"
+    | "skill"
   title: string
   summary?: string
   status: "pending" | "completed" | "error"

@@ -1922,6 +1922,10 @@ function getEventIcon(kind: ChatEvent["kind"], status: ChatEvent["status"]) {
   switch (kind) {
     case "command": return <Terminal size={13} className="text-amber-400" />
     case "file": return <FilePen size={13} className="text-sky-400" />
+    case "permission": return <Shield size={13} className="text-amber-300" />
+    case "completion": return <CheckCircle2 size={13} className="text-emerald-400" />
+    case "status": return <CircleDot size={13} className="text-slate-400" />
+    case "error": return <XCircle size={13} className="text-red-400" />
     case "tool":
     case "tool_use":
     case "tool_result":
@@ -2018,18 +2022,29 @@ function ProcessEventRow({
   const [open, setOpen] = useState(false)
   const displayEvent = outputOverride != null ? { ...event, output: outputOverride } : event
   const isToolRow = isToolLikeEvent(event.kind)
+  const isEventDetailRow =
+    isToolRow ||
+    event.kind === "skill" ||
+    event.kind === "permission" ||
+    event.kind === "completion" ||
+    event.kind === "status" ||
+    event.kind === "error"
   const effectiveOutput = displayEvent.output
   const hasDetails =
     (event.kind === "thinking" && !!event.text) ||
     !!command ||
     (event.kind === "file" ? hasFileChangePreview(fileChange) : !!fileChange) ||
-    ((isToolRow || event.kind === "skill") && (!!event.detail || !!effectiveOutput))
+    (isEventDetailRow && (!!event.detail || !!effectiveOutput))
   const fileCounts = event.kind === "file" ? getFileChangeCounts(fileChange) : null
   const canOpenFile = event.kind === "file" && !!fileChange?.filePath && !!onOpenFile
   const cleanedTextContent = event.kind === "text" ? stripTodoLines(event.title) : event.title
   const isCommandRow = event.kind === "command" && !!command
   const isFileRow = event.kind === "file" && !!fileChange
   const isSkillRow = event.kind === "skill"
+  const isPermissionRow = event.kind === "permission"
+  const isCompletionRow = event.kind === "completion"
+  const isStatusRow = event.kind === "status"
+  const isErrorRow = event.kind === "error"
   const eventUrls = getEventUrls(displayEvent)
   const toolInfo = getToolEventInfo(displayEvent)
   const toolStructuredFields = isToolRow ? getToolStructuredFields(displayEvent, toolInfo) : []
@@ -2163,9 +2178,16 @@ function ProcessEventRow({
                   <span className="shrink-0 text-[11px] text-[var(--vibe-text-ghost)]">{toolRowMetaSummary}</span>
                 )}
               </span>
-            ) : isSkillRow ? (
+            ) : isSkillRow || isPermissionRow || isCompletionRow || isStatusRow || isErrorRow ? (
               <span className="flex min-w-0 items-center gap-2 text-[12.5px] leading-5">
-                <span className="min-w-0 truncate text-fuchsia-100">
+                <span className={cn(
+                  "min-w-0 truncate",
+                  isPermissionRow ? "text-amber-100" :
+                  isCompletionRow ? "text-emerald-100" :
+                  isStatusRow ? "text-slate-200" :
+                  isErrorRow ? "text-red-300" :
+                  "text-fuchsia-100"
+                )}>
                   {event.title}
                 </span>
                 {event.summary && !open && (
@@ -2231,7 +2253,7 @@ function ProcessEventRow({
                 )}
               </div>
             )}
-            {(isToolRow || event.kind === "skill") && (
+            {(isToolRow || event.kind === "skill" || isPermissionRow || isCompletionRow || isStatusRow || isErrorRow) && (
               <div className="space-y-1.5">
                 {isToolRow && eventUrls.length > 0 && (
                   <div className="rounded-lg border border-[var(--vibe-border)] bg-[var(--vibe-surface-canvas)] px-3 py-2">
@@ -2272,6 +2294,14 @@ function ProcessEventRow({
                         ? toolInfo.isToolResult
                           ? "调用上下文"
                           : "调用参数"
+                        : isPermissionRow
+                        ? "权限详情"
+                        : isCompletionRow
+                        ? "完成详情"
+                        : isStatusRow
+                        ? "状态详情"
+                        : isErrorRow
+                        ? "错误详情"
                         : "技能信息"}
                     </p>
                     <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-[var(--vibe-text-muted)]">

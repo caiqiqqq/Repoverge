@@ -2664,6 +2664,49 @@ fn handle_codex_app_server_notification(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = notification.get("params").cloned().unwrap_or(Value::Null);
+    let codeg_style_methods = [
+        "content_delta",
+        "contentDelta",
+        "tool_call",
+        "toolCall",
+        "tool_call_update",
+        "toolCallUpdate",
+        "permission_request",
+        "permissionRequest",
+        "turn_complete",
+        "turnComplete",
+        "status_changed",
+        "statusChanged",
+    ];
+
+    if codeg_style_methods.contains(&method) {
+        let mut snapshot = state
+            .lock()
+            .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
+        let handled = handle_acp_style_runtime_event(&mut snapshot, method, &params, "codex-cli");
+        return Ok(
+            if handled && matches!(method, "turn_complete" | "turnComplete") {
+                Some(true)
+            } else {
+                None
+            },
+        );
+    }
+
+    if let Some((event_type, payload)) = extract_acp_style_event(&params) {
+        let mut snapshot = state
+            .lock()
+            .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
+        let handled =
+            handle_acp_style_runtime_event(&mut snapshot, &event_type, &payload, "codex-cli");
+        return Ok(
+            if handled && matches!(event_type.as_str(), "turn_complete" | "turnComplete") {
+                Some(true)
+            } else {
+                None
+            },
+        );
+    }
 
     match method {
         "item/agentMessage/delta" => {
@@ -3040,6 +3083,24 @@ fn handle_codex_app_server_notification(
                 .and_then(|turn| turn.get("status"))
                 .and_then(Value::as_str)
                 .unwrap_or("completed");
+            let mut snapshot = state
+                .lock()
+                .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
+            let stop_reason = params
+                .get("turn")
+                .and_then(|turn| turn.get("stopReason").or_else(|| turn.get("stop_reason")))
+                .and_then(Value::as_str)
+                .unwrap_or(status);
+            let completion_payload = serde_json::json!({
+                "stop_reason": stop_reason,
+                "agent_type": "codex-cli"
+            });
+            let _ = handle_acp_style_runtime_event(
+                &mut snapshot,
+                "turn_complete",
+                &completion_payload,
+                "codex-cli",
+            );
             return Ok(Some(status == "completed"));
         }
         "error" => {
@@ -3051,10 +3112,10 @@ fn handle_codex_app_server_notification(
             let mut snapshot = state
                 .lock()
                 .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
-            push_progress_event(&mut snapshot, message);
-            if snapshot.content.trim().is_empty() {
-                snapshot.content = format!("错误: {message}");
-            }
+            let error_payload =
+                serde_json::json!({ "message": message, "agent_type": "codex-cli" });
+            let _ =
+                handle_acp_style_runtime_event(&mut snapshot, "error", &error_payload, "codex-cli");
         }
         _ => {}
     }
@@ -3838,6 +3899,373 @@ fn status_from_tool_event_item(item: &Value, fallback: &str) -> String {
         "pending" | "in_progress" | "running" => "pending".to_string(),
         _ => fallback.to_string(),
     }
+}
+
+fn string_field_from_value(value: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(text) = value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(text.to_string());
+        }
+    }
+    None
+}
+
+fn nested_tool_call_payload(payload: &Value) -> &Value {
+    payload
+        .get("tool_call")
+        .or_else(|| payload.get("toolCall"))
+        .unwrap_or(payload)
+}
+
+fn acp_tool_title(payload: &Value) -> String {
+    let tool_call = nested_tool_call_payload(payload);
+    string_field_from_value(
+        tool_call,
+        &["title", "tool_name", "toolName", "name", "tool", "kind"],
+    )
+    .or_else(|| {
+        string_field_from_value(payload, &["title", "tool_name", "toolName", "name", "tool"])
+    })
+    .unwrap_or_else(|| "工具调用".to_string())
+}
+
+fn acp_tool_call_id(payload: &Value, state: &mut AssistantRuntimeState) -> String {
+    let tool_call = nested_tool_call_payload(payload);
+    string_field_from_value(
+        tool_call,
+        &["tool_call_id", "toolCallId", "id", "call_id", "callId"],
+    )
+    .or_else(|| {
+        string_field_from_value(
+            payload,
+            &["tool_call_id", "toolCallId", "id", "call_id", "callId"],
+        )
+    })
+    .unwrap_or_else(|| next_runtime_event_id(state, "tool"))
+}
+
+fn acp_tool_input(payload: &Value) -> Option<String> {
+    let tool_call = nested_tool_call_payload(payload);
+    for source in [payload, tool_call] {
+        if let Some(detail) = value_to_display_text(source.get("raw_input"), 4000)
+            .or_else(|| value_to_display_text(source.get("rawInput"), 4000))
+            .or_else(|| value_to_display_text(source.get("input"), 4000))
+            .or_else(|| value_to_display_text(source.get("arguments"), 4000))
+            .or_else(|| value_to_display_text(source.get("params"), 4000))
+            .or_else(|| value_to_display_text(source.get("parameters"), 4000))
+        {
+            return Some(detail);
+        }
+    }
+    None
+}
+
+fn acp_tool_output(payload: &Value) -> Option<String> {
+    let tool_call = nested_tool_call_payload(payload);
+    for source in [payload, tool_call] {
+        if let Some(output) = value_to_display_text(source.get("result"), 6000)
+            .or_else(|| value_to_display_text(source.get("output"), 6000))
+            .or_else(|| value_to_display_text(source.get("raw_output"), 6000))
+            .or_else(|| value_to_display_text(source.get("rawOutput"), 6000))
+            .or_else(|| value_to_display_text(source.get("error"), 6000))
+            .or_else(|| value_to_display_text(source.get("content"), 6000))
+        {
+            return Some(output);
+        }
+    }
+    None
+}
+
+fn acp_parent_tool_call_id(payload: &Value) -> Option<String> {
+    extract_parent_tool_call_id(payload)
+        .or_else(|| extract_parent_tool_call_id(nested_tool_call_payload(payload)))
+}
+
+fn acp_tool_name(payload: &Value, fallback_title: &str) -> String {
+    let tool_call = nested_tool_call_payload(payload);
+    string_field_from_value(tool_call, &["tool_name", "toolName", "name", "tool"])
+        .or_else(|| string_field_from_value(payload, &["tool_name", "toolName", "name", "tool"]))
+        .unwrap_or_else(|| fallback_title.to_string())
+}
+
+fn acp_permission_detail(
+    payload: &Value,
+    tool_title: &str,
+    tool_input: Option<&str>,
+) -> Option<String> {
+    let mut lines = Vec::new();
+    if let Some(request_id) = string_field_from_value(payload, &["request_id", "requestId", "id"]) {
+        lines.push(format!("请求 ID: {request_id}"));
+    }
+    lines.push(format!("工具: {tool_title}"));
+    if let Some(input) = tool_input {
+        lines.push(format!("参数:\n{input}"));
+    }
+    if let Some(options) = value_to_display_text(payload.get("options"), 2000) {
+        lines.push(format!("选项:\n{options}"));
+    }
+    trim_optional_preview(lines.join("\n"), 5000)
+}
+
+fn handle_acp_style_runtime_event(
+    state: &mut AssistantRuntimeState,
+    event_type: &str,
+    payload: &Value,
+    source: &str,
+) -> bool {
+    match event_type {
+        "content_delta" | "contentDelta" => {
+            if let Some(text) = string_field_from_value(payload, &["delta", "text", "content"]) {
+                state.content.push_str(&text);
+                append_text_event(state, &text, false);
+                return true;
+            }
+            false
+        }
+        "tool_call" | "toolCall" => {
+            let title = acp_tool_title(payload);
+            let tool_call_id = acp_tool_call_id(payload, state);
+            let detail = acp_tool_input(payload);
+            let summary = build_tool_event_summary(
+                nested_tool_call_payload(payload),
+                &title,
+                detail.as_deref(),
+                None,
+            );
+            upsert_runtime_tool_use_event(
+                state,
+                format!("tool-use-{tool_call_id}"),
+                title.clone(),
+                summary,
+                "pending".to_string(),
+                detail,
+                Some(tool_call_id),
+                acp_parent_tool_call_id(payload),
+                Some(acp_tool_name(payload, &title)),
+                Some("tool_call".to_string()),
+                Some(source.to_string()),
+            );
+            true
+        }
+        "tool_call_update" | "toolCallUpdate" => {
+            let title = acp_tool_title(payload);
+            let status = status_from_tool_event_item(payload, "completed");
+            let tool_call_id = acp_tool_call_id(payload, state);
+            let detail = acp_tool_input(payload);
+            let output = acp_tool_output(payload);
+            let summary = build_tool_event_summary(
+                nested_tool_call_payload(payload),
+                &title,
+                detail.as_deref(),
+                output.as_deref(),
+            );
+            let parent_tool_call_id = acp_parent_tool_call_id(payload);
+            let tool_name = Some(acp_tool_name(payload, &title));
+            let tool_call_id_ref = Some(tool_call_id.clone());
+            upsert_runtime_tool_use_event(
+                state,
+                format!("tool-use-{tool_call_id}"),
+                title.clone(),
+                summary.clone(),
+                status.clone(),
+                detail,
+                tool_call_id_ref.clone(),
+                parent_tool_call_id.clone(),
+                tool_name.clone(),
+                Some("tool_call".to_string()),
+                Some(source.to_string()),
+            );
+            if status != "pending" || output.is_some() {
+                upsert_runtime_tool_result_event(
+                    state,
+                    format!("tool-result-{tool_call_id}"),
+                    title,
+                    summary,
+                    status,
+                    output,
+                    tool_call_id_ref,
+                    parent_tool_call_id,
+                    tool_name,
+                    Some("tool_call_update".to_string()),
+                    Some(source.to_string()),
+                );
+            }
+            true
+        }
+        "permission_request" | "permissionRequest" => {
+            let title = acp_tool_title(payload);
+            let request_id = string_field_from_value(payload, &["request_id", "requestId", "id"])
+                .unwrap_or_else(|| next_runtime_event_id(state, "permission"));
+            let tool_input = acp_tool_input(payload);
+            upsert_runtime_event(
+                state,
+                RuntimeChatEvent {
+                    id: format!("permission-{request_id}"),
+                    kind: "permission".to_string(),
+                    title: format!("权限请求: {title}"),
+                    summary: Some("等待批准或拒绝".to_string()),
+                    status: "pending".to_string(),
+                    command_id: None,
+                    file_change_id: None,
+                    text: None,
+                    detail: acp_permission_detail(payload, &title, tool_input.as_deref()),
+                    output: None,
+                    tool_call_id: Some(request_id),
+                    parent_tool_call_id: acp_parent_tool_call_id(payload),
+                    tool_name: Some(acp_tool_name(payload, &title)),
+                    tool_kind: Some("permission_request".to_string()),
+                    source: Some(source.to_string()),
+                },
+            );
+            true
+        }
+        "turn_complete" | "turnComplete" => {
+            let stop_reason =
+                string_field_from_value(payload, &["stop_reason", "stopReason", "reason"])
+                    .unwrap_or_else(|| "completed".to_string());
+            let agent_type =
+                string_field_from_value(payload, &["agent_type", "agentType", "agent"])
+                    .unwrap_or_else(|| source.to_string());
+            let event_id = next_runtime_event_id(state, "completion");
+            upsert_runtime_event(
+                state,
+                RuntimeChatEvent {
+                    id: event_id,
+                    kind: "completion".to_string(),
+                    title: "任务完成".to_string(),
+                    summary: Some(stop_reason.clone()),
+                    status: "completed".to_string(),
+                    command_id: None,
+                    file_change_id: None,
+                    text: None,
+                    detail: Some(format!("Agent: {agent_type}\n结束原因: {stop_reason}")),
+                    output: None,
+                    tool_call_id: None,
+                    parent_tool_call_id: None,
+                    tool_name: None,
+                    tool_kind: Some("turn_complete".to_string()),
+                    source: Some(source.to_string()),
+                },
+            );
+            true
+        }
+        "status_changed" | "statusChanged" => {
+            let status_text = string_field_from_value(payload, &["status"])
+                .unwrap_or_else(|| "unknown".to_string());
+            let status = if matches!(status_text.as_str(), "error" | "disconnected" | "failed") {
+                "error"
+            } else if matches!(status_text.as_str(), "running" | "pending" | "connecting") {
+                "pending"
+            } else {
+                "completed"
+            };
+            let event_id = next_runtime_event_id(state, "status");
+            upsert_runtime_event(
+                state,
+                RuntimeChatEvent {
+                    id: event_id,
+                    kind: "status".to_string(),
+                    title: "状态变更".to_string(),
+                    summary: Some(status_text.clone()),
+                    status: status.to_string(),
+                    command_id: None,
+                    file_change_id: None,
+                    text: None,
+                    detail: value_to_display_text(Some(payload), 3000),
+                    output: None,
+                    tool_call_id: None,
+                    parent_tool_call_id: None,
+                    tool_name: None,
+                    tool_kind: Some("status_changed".to_string()),
+                    source: Some(source.to_string()),
+                },
+            );
+            true
+        }
+        "error" => {
+            let message = string_field_from_value(payload, &["message", "error", "text"])
+                .unwrap_or_else(|| "Agent 返回错误".to_string());
+            let event_id = next_runtime_event_id(state, "error");
+            upsert_runtime_event(
+                state,
+                RuntimeChatEvent {
+                    id: event_id,
+                    kind: "error".to_string(),
+                    title: "Agent 错误".to_string(),
+                    summary: Some(message.clone()),
+                    status: "error".to_string(),
+                    command_id: None,
+                    file_change_id: None,
+                    text: None,
+                    detail: value_to_display_text(Some(payload), 5000),
+                    output: None,
+                    tool_call_id: None,
+                    parent_tool_call_id: None,
+                    tool_name: None,
+                    tool_kind: Some("error".to_string()),
+                    source: Some(source.to_string()),
+                },
+            );
+            if state.content.trim().is_empty() {
+                state.content = format!("错误: {message}");
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn extract_acp_style_event(value: &Value) -> Option<(String, Value)> {
+    if let Some(event) = value.get("event").and_then(Value::as_object) {
+        if let Some(event_type) = event
+            .get("type")
+            .or_else(|| event.get("kind"))
+            .or_else(|| event.get("name"))
+            .and_then(Value::as_str)
+        {
+            let payload = event
+                .get("payload")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(event.clone()));
+            return Some((event_type.to_string(), payload));
+        }
+    }
+
+    if let Some(event_type) = value
+        .get("type")
+        .or_else(|| value.get("kind"))
+        .and_then(Value::as_str)
+    {
+        let known = [
+            "content_delta",
+            "contentDelta",
+            "tool_call",
+            "toolCall",
+            "tool_call_update",
+            "toolCallUpdate",
+            "permission_request",
+            "permissionRequest",
+            "turn_complete",
+            "turnComplete",
+            "status_changed",
+            "statusChanged",
+            "error",
+        ];
+        if known.contains(&event_type) {
+            let payload = value
+                .get("payload")
+                .cloned()
+                .unwrap_or_else(|| value.clone());
+            return Some((event_type.to_string(), payload));
+        }
+    }
+
+    None
 }
 
 fn push_progress_event(state: &mut AssistantRuntimeState, text: &str) {
@@ -6027,6 +6455,15 @@ fn parse_claude_line(
         return Ok(());
     }
 
+    if let Some((event_type, payload)) = extract_acp_style_event(&parsed) {
+        let mut state = state
+            .lock()
+            .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
+        if handle_acp_style_runtime_event(&mut state, &event_type, &payload, "claude-code") {
+            return Ok(());
+        }
+    }
+
     if parsed.get("type").and_then(Value::as_str) == Some("stream_event") {
         let event = parsed.get("event").cloned().unwrap_or(Value::Null);
         let delta = event.get("delta").cloned().unwrap_or(Value::Null);
@@ -6158,6 +6595,20 @@ fn parse_codex_line(
                 upsert_agent_session(&conn, task_id, "codex-cli", thread_id, Some(workspace_root))?;
             }
         }
+        _ => {
+            if let Some((event_type, payload)) = extract_acp_style_event(&parsed) {
+                let mut state = state
+                    .lock()
+                    .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
+                if handle_acp_style_runtime_event(&mut state, &event_type, &payload, "codex-cli") {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    match parsed.get("type").and_then(Value::as_str) {
+        Some("thread.started") => {}
         Some("item.started") => {
             let item = parsed.get("item").cloned().unwrap_or(Value::Null);
             let mut state = state
