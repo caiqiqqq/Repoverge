@@ -69,6 +69,23 @@ function saveTaskDialogPreferences(projectId: string, preferences: TaskDialogPre
   }
 }
 
+function resolveInitialPermission(
+  task: Task | undefined,
+  agent: AgentType,
+  savedPreferences: TaskDialogPreferences | null,
+  defaultPermission: string,
+) {
+  if (task?.permission_mode) return task.permission_mode
+  if (savedPreferences?.agent_type !== agent) return defaultPermission
+
+  const savedPermission = savedPreferences.permission_mode
+  if (agent === "codex-cli" && savedPermission === "workspace-write") {
+    return defaultPermission
+  }
+
+  return savedPermission ?? defaultPermission
+}
+
 function dedupeBranches(branches: GitBranchOption[]) {
   return branches.filter((branch, index, list) => list.findIndex((item) => item.name === branch.name) === index)
 }
@@ -86,10 +103,7 @@ export const TaskDialog = memo(function TaskDialog({ projectId, projectDirectory
     task?.model ??
     (savedPreferences?.agent_type === initialAgent ? savedPreferences?.model : undefined) ??
     initialConfig.defaultModel
-  const initialPermission =
-    task?.permission_mode ??
-    (savedPreferences?.agent_type === initialAgent ? savedPreferences?.permission_mode : undefined) ??
-    initialConfig.defaultPermission
+  const initialPermission = resolveInitialPermission(task, initialAgent, savedPreferences, initialConfig.defaultPermission)
 
   const [form, setForm] = useState<CreateTaskInput>({
     project_id: projectId,

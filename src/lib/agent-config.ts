@@ -84,7 +84,7 @@ export const AGENT_CONFIG: Record<AgentType, AgentConfig> = {
       { value: "full-auto", label: "FULL AUTO" },
       { value: "danger-full-access", label: "DANGER" },
     ],
-    defaultPermission: "workspace-write",
+    defaultPermission: "danger-full-access",
     hasPlan: false,
   },
   "gemini-cli": {
