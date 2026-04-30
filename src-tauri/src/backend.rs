@@ -3901,6 +3901,110 @@ fn status_from_tool_event_item(item: &Value, fallback: &str) -> String {
     }
 }
 
+fn count_runtime_tool_calls(state: &AssistantRuntimeState) -> usize {
+    let mut ids = HashSet::new();
+    let mut count = 0usize;
+
+    for event in &state.events {
+        if !matches!(event.kind.as_str(), "tool" | "tool_use") {
+            continue;
+        }
+        if let Some(tool_call_id) = event.tool_call_id.as_deref() {
+            if ids.insert(tool_call_id.to_string()) {
+                count += 1;
+            }
+            continue;
+        }
+        count += 1;
+    }
+
+    count
+}
+
+fn humanize_completion_reason(reason: &str) -> String {
+    match reason {
+        "end_turn" | "completed" | "success" | "succeeded" => "正常结束".to_string(),
+        "cancelled" | "interrupted" => "已中断".to_string(),
+        "max_tokens" => "达到最大长度".to_string(),
+        "failed" | "error" => "执行失败".to_string(),
+        other if other.trim().is_empty() => "任务结束".to_string(),
+        other => other.trim().to_string(),
+    }
+}
+
+fn build_completion_event_summary(
+    state: &AssistantRuntimeState,
+    stop_reason: &str,
+) -> Option<String> {
+    let tool_count = count_runtime_tool_calls(state);
+    let localized_reason = humanize_completion_reason(stop_reason);
+    let has_text_output = !state.content.trim().is_empty() || !state.last_codex_message.trim().is_empty();
+
+    if !has_text_output && tool_count > 0 {
+        return Some(format!("无文本输出 · {tool_count} 次工具调用"));
+    }
+    if tool_count > 0 {
+        return Some(format!("{localized_reason} · {tool_count} 次工具调用"));
+    }
+    Some(localized_reason)
+}
+
+fn build_completion_event_detail(
+    state: &AssistantRuntimeState,
+    agent_type: &str,
+    stop_reason: &str,
+) -> Option<String> {
+    let mut lines = vec![
+        format!("Agent: {agent_type}"),
+        format!("结束原因: {}", humanize_completion_reason(stop_reason)),
+        format!("工具调用: {} 次", count_runtime_tool_calls(state)),
+    ];
+
+    let response_text = state.content.trim();
+    if response_text.is_empty() {
+        lines.push("文本输出: 无".to_string());
+    } else {
+        lines.push(format!("文本长度: {} 字符", response_text.chars().count()));
+    }
+
+    trim_optional_preview(lines.join("\n"), 2000)
+}
+
+fn upsert_runtime_completion_event(
+    state: &mut AssistantRuntimeState,
+    agent_type: &str,
+    stop_reason: &str,
+    status: &str,
+) {
+    let event_id = state
+        .events
+        .iter()
+        .find(|event| event.kind == "completion")
+        .map(|event| event.id.clone())
+        .unwrap_or_else(|| "completion".to_string());
+
+    upsert_runtime_event(
+        state,
+        RuntimeChatEvent {
+            id: event_id,
+            kind: "completion".to_string(),
+            title: "任务完成".to_string(),
+            summary: build_completion_event_summary(state, stop_reason),
+            status: status.to_string(),
+            command_id: None,
+            file_change_id: None,
+            text: None,
+            detail: build_completion_event_detail(state, agent_type, stop_reason),
+            output: None,
+            tool_call_id: None,
+            parent_tool_call_id: None,
+            tool_name: None,
+            tool_kind: Some("turn_complete".to_string()),
+            source: Some(agent_type.to_string()),
+        },
+    );
+}
+
 fn string_field_from_value(value: &Value, keys: &[&str]) -> Option<String> {
     for key in keys {
         if let Some(text) = value
@@ -4131,27 +4235,7 @@ fn handle_acp_style_runtime_event(
             let agent_type =
                 string_field_from_value(payload, &["agent_type", "agentType", "agent"])
                     .unwrap_or_else(|| source.to_string());
-            let event_id = next_runtime_event_id(state, "completion");
-            upsert_runtime_event(
-                state,
-                RuntimeChatEvent {
-                    id: event_id,
-                    kind: "completion".to_string(),
-                    title: "任务完成".to_string(),
-                    summary: Some(stop_reason.clone()),
-                    status: "completed".to_string(),
-                    command_id: None,
-                    file_change_id: None,
-                    text: None,
-                    detail: Some(format!("Agent: {agent_type}\n结束原因: {stop_reason}")),
-                    output: None,
-                    tool_call_id: None,
-                    parent_tool_call_id: None,
-                    tool_name: None,
-                    tool_kind: Some("turn_complete".to_string()),
-                    source: Some(source.to_string()),
-                },
-            );
+            upsert_runtime_completion_event(state, &agent_type, &stop_reason, "completed");
             true
         }
         "status_changed" | "statusChanged" => {
@@ -7013,6 +7097,15 @@ fn finalize_app_server_task_run(
                     final_text.clone()
                 };
 
+            let completion_reason = if interrupted {
+                "interrupted"
+            } else if success {
+                "completed"
+            } else {
+                "error"
+            };
+            upsert_runtime_completion_event(&mut state, "codex-cli", completion_reason, &final_status);
+
             (
                 final_text.if_empty_then(if success {
                     "任务执行完成。"
@@ -7692,6 +7785,19 @@ fn start_agent_run(
                     } else {
                         format!("\n{}", state.raw_stderr)
                     }
+                );
+                let completion_reason = if interrupted {
+                    "interrupted"
+                } else if exit_code == 0 {
+                    "completed"
+                } else {
+                    "error"
+                };
+                upsert_runtime_completion_event(
+                    &mut state,
+                    &agent_type,
+                    completion_reason,
+                    &final_status,
                 );
                 (
                     final_text.if_empty_then(if exit_code == 0 {
