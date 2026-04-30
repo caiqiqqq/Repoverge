@@ -7,7 +7,6 @@ import {
   StopCircle,
   Trash2,
   Pencil,
-  RefreshCw,
   Search,
   Settings,
   Terminal,
@@ -1666,15 +1665,6 @@ export default function Home() {
                 {activeTask.status === "cancelled" && <span className="text-[var(--vibe-text-dim)]">已取消</span>}
                 {activeTask.status === "pending" && <span className="text-yellow-400">待运行</span>}
                 <div className="flex-1" />
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => selectedProjId && fetchTasks(selectedProjId)}
-                    className="hover:text-[var(--vibe-text-secondary)]"
-                    title="刷新"
-                  >
-                    <RefreshCw size={11} />
-                  </button>
-                </div>
               </div>
             )}
 
