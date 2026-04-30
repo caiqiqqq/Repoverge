@@ -182,12 +182,11 @@ function createChatContextId(prefix: string, path: string, suffix = "") {
 
 function areFilePanelPropsEqual(prev: Props, next: Props) {
   return prev.directory === next.directory
-    && prev.taskPrompt === next.taskPrompt
     && prev.targetFileRequest?.path === next.targetFileRequest?.path
     && prev.targetFileRequest?.nonce === next.targetFileRequest?.nonce
 }
 
-function FilePanelComponent({ directory, taskPrompt, onOpenInFolder, onAskChatContext, targetFileRequest }: Props) {
+function FilePanelComponent({ directory, onOpenInFolder, onAskChatContext, targetFileRequest }: Props) {
   const [tree, setTree] = useState<Record<string, FileTreeItem[]>>({})
   const treeRef = useRef<Record<string, FileTreeItem[]>>({})
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([""]))
@@ -608,11 +607,6 @@ function FilePanelComponent({ directory, taskPrompt, onOpenInFolder, onAskChatCo
           <div className="text-center">
             <FileCode2 size={32} className="mx-auto mb-3 opacity-30" />
             <p className="text-[12px] text-[var(--vibe-text-faint)]">从左侧选择文件查看内容</p>
-            {taskPrompt && (
-              <p className="mx-auto mt-3 max-w-lg whitespace-pre-wrap text-[11px] leading-6 text-[var(--vibe-text-dim)]">
-                {taskPrompt}
-              </p>
-            )}
           </div>
         </div>
       )
@@ -756,7 +750,7 @@ function FilePanelComponent({ directory, taskPrompt, onOpenInFolder, onAskChatCo
         )}
       </>
     )
-  }, [assetUrl, codeLanguage, directory, fileLoading, filePreview, rootName, selectedFile, taskPrompt])
+  }, [assetUrl, codeLanguage, directory, fileLoading, filePreview, rootName, selectedFile])
 
   return (
     <div className="flex h-full flex-col bg-[var(--vibe-surface-elevated)]">
