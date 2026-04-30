@@ -338,7 +338,7 @@ pub struct FileReadResponse {
     content: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
 pub struct GitFile {
     status: String,
@@ -1563,23 +1563,6 @@ fn trim_preview(text: &str, limit: usize) -> String {
     }
 }
 
-fn strip_commit_line(content: &str) -> String {
-    content
-        .lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            if index == 0 && line.trim_start().to_lowercase().starts_with("commit:") {
-                None
-            } else {
-                Some(line)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
-}
-
 fn strip_markdown(text: &str) -> String {
     text.replace('`', " ")
         .replace('*', " ")
@@ -1603,15 +1586,6 @@ fn first_meaningful_line(text: &str) -> String {
         .find(|line| !line.is_empty() && !line.to_lowercase().starts_with("commit:"))
         .unwrap_or("")
         .to_string()
-}
-
-fn extract_commit_suggestion(content: &str) -> String {
-    let first_line = content.lines().next().unwrap_or("").trim();
-    if first_line.to_lowercase().starts_with("commit:") {
-        first_line[7..].trim().to_string()
-    } else {
-        String::new()
-    }
 }
 
 fn ensure_schema(conn: &Connection) -> CommandResult<()> {
@@ -5047,8 +5021,7 @@ fn build_automatic_commit_message(
     conn: &Connection,
     task_id: &str,
     directory: &str,
-    assistant_content: &str,
-    staged_files: &[String],
+    staged_files: &[GitFile],
 ) -> CommandResult<String> {
     let settings = read_git_settings(conn)?;
     let task = conn
@@ -5064,30 +5037,29 @@ fn build_automatic_commit_message(
         .optional()?
         .ok_or_else(|| BackendCommandError::new("任务不存在"))?;
 
-    let assistant_summary = strip_markdown(&first_meaningful_line(&strip_commit_line(
-        assistant_content,
-    )))
-    .if_empty_then(&strip_markdown(&task.0))
-    .if_empty_then("整理本轮变更");
-    let commit_from_assistant = extract_commit_suggestion(assistant_content);
-    let short_stat = run_git_allow_failure(directory, &["diff", "--cached", "--shortstat"])
-        .trim()
-        .to_string();
-    let commit_type = infer_commit_type(&task.0, &assistant_summary);
-    let default_commit_source = if commit_from_assistant.trim().is_empty() {
-        format!(
-            "{commit_type}: {}",
-            assistant_summary.clone().if_empty_then(&task.0)
-        )
-    } else {
-        commit_from_assistant.clone()
-    };
-    let default_commit = truncate_single_line(&default_commit_source, 72);
+    let summary = build_git_change_summary(&task.0, &task.1, staged_files);
+    let short_stat = build_change_short_stat(staged_files).if_empty_then(
+        run_git_allow_failure(directory, &["diff", "--cached", "--shortstat"])
+            .trim(),
+    );
+    let commit_type = infer_commit_type(
+        &format!("{} {}", task.0, task.1),
+        &format!(
+            "{} {}",
+            summary,
+            staged_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    );
+    let default_commit = build_default_commit_message(&task.0, &task.1, staged_files);
 
     let template_context = HashMap::from([
         ("taskTitle", task.0.clone()),
         ("taskPrompt", strip_markdown(&task.1)),
-        ("summary", assistant_summary.clone()),
+        ("summary", summary.clone()),
         (
             "shortStat",
             short_stat.if_empty_then(&format!("{} 个文件变更", staged_files.len())),
@@ -5103,13 +5075,20 @@ fn build_automatic_commit_message(
             "targetBranch",
             task.2.unwrap_or_else(|| get_base_branch(directory)),
         ),
-        ("changedFiles", staged_files.join(", ")),
+        (
+            "changedFiles",
+            staged_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         (
             "changedFilesList",
             staged_files
                 .iter()
                 .take(8)
-                .map(|file| format!("- {file}"))
+                .map(|file| format!("- {}", file.path))
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
@@ -5146,7 +5125,6 @@ fn auto_stage_and_commit_task_changes(
     conn: &Connection,
     task_id: &str,
     directory: &str,
-    assistant_content: &str,
 ) -> CommandResult<()> {
     if run_git(directory, &["rev-parse", "--is-inside-work-tree"]).is_err() {
         return Ok(());
@@ -5160,18 +5138,21 @@ fn auto_stage_and_commit_task_changes(
     let settings = read_git_settings(conn)?;
     let _ = sync_git_ignore_settings_for_directory(directory, &settings)?;
     run_git(directory, &["add", "--all"])?;
-    let staged_files = run_git_allow_failure(directory, &["diff", "--cached", "--name-only"])
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
+    let staged_files = apply_numstat(
+        parse_diff_name_status(&run_git_allow_failure(
+            directory,
+            &["diff", "--cached", "--name-status"],
+        )),
+        &parse_diff_numstat(&run_git_allow_failure(
+            directory,
+            &["diff", "--cached", "--numstat"],
+        )),
+    );
     if staged_files.is_empty() {
         return Ok(());
     }
 
-    let message =
-        build_automatic_commit_message(conn, task_id, directory, assistant_content, &staged_files)?;
+    let message = build_automatic_commit_message(conn, task_id, directory, &staged_files)?;
     let settings = read_git_settings(conn)?;
     ensure_git_identity(directory)?;
     if settings.bypass_git_hooks {
@@ -6845,6 +6826,192 @@ fn truncate_single_line(text: &str, max: usize) -> String {
         .to_string()
 }
 
+fn looks_like_conventional_commit(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some((prefix, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    if rest.trim().is_empty() || prefix.trim().is_empty() || prefix.len() > 24 {
+        return false;
+    }
+    if prefix.contains(' ') {
+        return false;
+    }
+    prefix
+        .chars()
+        .all(|ch| ch.is_ascii_lowercase() || matches!(ch, '(' | ')' | '!' | '-'))
+}
+
+fn normalize_summary_candidate(text: &str, max: usize) -> String {
+    truncate_single_line(&strip_markdown(text), max)
+}
+
+fn is_generic_task_summary(text: &str) -> bool {
+    let normalized = strip_markdown(text)
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '-' | '_' | '/' | '\\' | ':' | '#'))
+        .collect::<String>()
+        .to_lowercase();
+    normalized.is_empty()
+        || matches!(
+            normalized.as_str(),
+            "task" | "tasks" | "newtask" | "codextask" | "开发任务" | "任务"
+        )
+}
+
+fn humanize_path_token(token: &str) -> String {
+    token
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches('\\')
+        .rsplit_once('.')
+        .map(|(name, _)| name)
+        .unwrap_or(token.trim())
+        .replace(['-', '_'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string()
+}
+
+fn primary_changed_label(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let segments = normalized
+        .split('/')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    let Some(last) = segments.last().copied() else {
+        return "files".to_string();
+    };
+    let mut label = humanize_path_token(last);
+    let lower = label.to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "index" | "page" | "layout" | "route" | "main" | "app" | "mod" | "lib"
+    ) && segments.len() >= 2
+    {
+        label = humanize_path_token(segments[segments.len() - 2]);
+    }
+    label.if_empty_then("files")
+}
+
+fn changed_scope_label(files: &[GitFile]) -> String {
+    let mut seen = HashSet::new();
+    let mut scopes = Vec::new();
+
+    for file in files {
+        let normalized = file.path.replace('\\', "/");
+        let top_level = normalized
+            .split('/')
+            .map(str::trim)
+            .find(|segment| !segment.is_empty())
+            .unwrap_or("");
+        let candidate = if top_level.is_empty() {
+            primary_changed_label(&file.path)
+        } else {
+            humanize_path_token(top_level)
+        };
+        let candidate = candidate.if_empty_then("files");
+        if seen.insert(candidate.clone()) {
+            scopes.push(candidate);
+        }
+        if scopes.len() >= 3 {
+            break;
+        }
+    }
+
+    match scopes.len() {
+        0 => format!("{} files", files.len()),
+        1 => scopes[0].clone(),
+        2 => format!("{} and {}", scopes[0], scopes[1]),
+        _ => format!("{} files", files.len()),
+    }
+}
+
+fn summarize_changed_files_for_commit(files: &[GitFile]) -> String {
+    if files.is_empty() {
+        return "整理本轮变更".to_string();
+    }
+
+    if files.len() == 1 {
+        let file = &files[0];
+        let label = primary_changed_label(&file.path);
+        let verb = match file.status.as_str() {
+            "A" => "add",
+            "D" => "remove",
+            "R" => "rename",
+            _ => "update",
+        };
+        return format!("{verb} {label}");
+    }
+
+    let added = files.iter().filter(|file| file.status == "A").count();
+    let removed = files.iter().filter(|file| file.status == "D").count();
+    let renamed = files.iter().filter(|file| file.status == "R").count();
+    let scope = changed_scope_label(files);
+
+    if added == files.len() {
+        format!("add {scope} changes")
+    } else if removed == files.len() {
+        format!("remove {scope} changes")
+    } else if renamed == files.len() {
+        format!("rename {scope} files")
+    } else {
+        format!("update {scope} changes")
+    }
+}
+
+fn build_git_change_summary(task_title: &str, task_prompt: &str, files: &[GitFile]) -> String {
+    let title_candidate = normalize_summary_candidate(task_title, 72);
+    if !is_generic_task_summary(&title_candidate) {
+        return title_candidate;
+    }
+
+    let prompt_candidate = normalize_summary_candidate(&first_meaningful_line(task_prompt), 72);
+    if !is_generic_task_summary(&prompt_candidate) {
+        return prompt_candidate;
+    }
+
+    summarize_changed_files_for_commit(files)
+}
+
+fn build_change_short_stat(files: &[GitFile]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+
+    let added_lines = files.iter().map(|file| file.added_lines).sum::<usize>();
+    let removed_lines = files.iter().map(|file| file.removed_lines).sum::<usize>();
+    let mut parts = vec![format!("{} 个文件变更", files.len())];
+    if added_lines > 0 {
+        parts.push(format!("+{added_lines}"));
+    }
+    if removed_lines > 0 {
+        parts.push(format!("-{removed_lines}"));
+    }
+    parts.join("，")
+}
+
+fn build_default_commit_message(task_title: &str, task_prompt: &str, files: &[GitFile]) -> String {
+    let summary = build_git_change_summary(task_title, task_prompt, files);
+    if looks_like_conventional_commit(&summary) {
+        return truncate_single_line(&summary, 72);
+    }
+
+    let file_sample = files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let commit_type = infer_commit_type(
+        &format!("{task_title} {task_prompt} {file_sample}"),
+        &summary,
+    );
+    truncate_single_line(&format!("{commit_type}: {summary}"), 72)
+}
+
 fn parse_claude_line(
     task_id: &str,
     workspace_root: &str,
@@ -7470,7 +7637,7 @@ fn finalize_app_server_task_run(
             "UPDATE tasks SET status = 'reviewing', completed_at = ?, output = ? WHERE id = ?",
             params![completed_at, snapshot.1, task_id],
         );
-        let _ = auto_stage_and_commit_task_changes(&conn, task_id, workspace_root, &snapshot.0);
+        let _ = auto_stage_and_commit_task_changes(&conn, task_id, workspace_root);
         let _ = conn.execute(
             "UPDATE projects SET updated_at = ? WHERE id = ?",
             params![now_iso(), project_id],
@@ -8263,7 +8430,7 @@ fn start_agent_run(
             }
 
             let _ =
-                auto_stage_and_commit_task_changes(&conn, &task_id, &workspace_root, &snapshot.0);
+                auto_stage_and_commit_task_changes(&conn, &task_id, &workspace_root);
             let _ = conn.execute(
                 "UPDATE projects SET updated_at = ? WHERE id = ?",
                 params![now_iso(), project_id],
@@ -9815,6 +9982,7 @@ pub fn get_git_diff(input: GitDiffInput) -> CommandResult<GitDiffResponse> {
 #[tauri::command]
 pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSuggestions> {
     let conn = open_db()?;
+    let settings = read_git_settings(&conn)?;
     let task = get_task_by_id(&conn, &input.task_id)?;
     let status = collect_git_status(
         &GitStatusInput {
@@ -9824,44 +9992,158 @@ pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSugge
         },
         false,
     )?;
-    let latest_assistant = conn
-        .prepare(
-            "
-            SELECT content
-            FROM messages
-            WHERE task_id = ? AND role = 'assistant'
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1
-            ",
-        )?
-        .query_row([input.task_id], |row| row.get::<_, String>(0))
-        .optional()?
-        .unwrap_or_default();
-    let summary = latest_assistant
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("Commit:"))
-        .unwrap_or(task.title.as_str())
-        .to_string();
-    let commit_type = infer_commit_type(&task.title, &summary);
-    let commit_message = truncate_single_line(&format!("{commit_type}: {summary}"), 72);
-    let pr_title = summary.clone();
-    let changed_files = status
-        .staged_files
+    let commit_files = status.staged_files.clone();
+    let pr_files = if !status.committed_files.is_empty() {
+        status.committed_files.clone()
+    } else {
+        status.staged_files.clone()
+    };
+    let pr_title = build_git_change_summary(&task.title, &task.prompt, &pr_files);
+    let short_stat = build_change_short_stat(&pr_files);
+    let changed_files = pr_files
         .iter()
-        .chain(status.committed_files.iter())
         .map(|file| format!("- {}", file.path))
         .take(8)
         .collect::<Vec<_>>()
         .join("\n");
-    let pr_body = format!(
+    let commit_message = if commit_files.is_empty() {
+        String::new()
+    } else {
+        let default_commit = build_default_commit_message(&task.title, &task.prompt, &commit_files);
+        if settings.auto_generate_commit_message {
+            let commit_type = infer_commit_type(
+                &format!("{} {}", task.title, task.prompt),
+                &format!(
+                    "{} {}",
+                    pr_title,
+                    commit_files
+                        .iter()
+                        .map(|file| file.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            );
+            let template_context = HashMap::from([
+                ("taskTitle", task.title.clone()),
+                ("taskPrompt", strip_markdown(&task.prompt)),
+                (
+                    "summary",
+                    build_git_change_summary(&task.title, &task.prompt, &commit_files),
+                ),
+                (
+                    "shortStat",
+                    build_change_short_stat(&commit_files)
+                        .if_empty_then(&format!("{} 个文件变更", commit_files.len())),
+                ),
+                (
+                    "currentBranch",
+                    status.current_branch.clone().if_empty_then("HEAD"),
+                ),
+                (
+                    "targetBranch",
+                    status.base_branch.clone().if_empty_then("main"),
+                ),
+                (
+                    "changedFiles",
+                    commit_files
+                        .iter()
+                        .map(|file| file.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                (
+                    "changedFilesList",
+                    commit_files
+                        .iter()
+                        .take(8)
+                        .map(|file| format!("- {}", file.path))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                ("changedFileCount", commit_files.len().to_string()),
+                ("commitType", commit_type.to_string()),
+                ("defaultCommit", default_commit.clone()),
+            ]);
+            let rendered = if settings.use_custom_commit_prompt {
+                let source = settings.custom_commit_prompt.trim();
+                if source.is_empty() {
+                    default_commit.clone()
+                } else if source.contains('{') {
+                    let mut rendered = source.to_string();
+                    for (key, value) in &template_context {
+                        rendered = rendered.replace(&format!("{{{key}}}"), value);
+                    }
+                    rendered.trim().to_string().if_empty_then(&default_commit)
+                } else {
+                    format!("{source} {default_commit}")
+                        .trim()
+                        .to_string()
+                        .if_empty_then(&default_commit)
+                }
+            } else {
+                default_commit.clone()
+            };
+            truncate_single_line(&rendered, 72).if_empty_then(&default_commit)
+        } else {
+            default_commit
+        }
+    };
+    let pr_body_default = format!(
         "## 摘要\n{}\n\n## 分支\n- 当前分支：{}\n- 目标分支：{}\n\n## 变更统计\n- {}\n\n## 涉及文件\n{}",
-        if summary.trim().is_empty() { "整理本轮任务变更。" } else { &summary },
+        if pr_title.trim().is_empty() { "整理本轮任务变更。" } else { &pr_title },
         if status.current_branch.trim().is_empty() { "HEAD" } else { &status.current_branch },
         if status.base_branch.trim().is_empty() { "main" } else { &status.base_branch },
-        if status.short_stat.trim().is_empty() { "暂无统计" } else { &status.short_stat },
+        if short_stat.trim().is_empty() { "暂无统计" } else { &short_stat },
         if changed_files.trim().is_empty() { "- 暂无文件列表" } else { &changed_files },
     );
+    let pr_body = if settings.auto_generate_pr_description {
+        if settings.use_custom_pr_prompt {
+            let mut rendered = settings.custom_pr_prompt.trim().to_string();
+            if rendered.is_empty() {
+                pr_body_default.clone()
+            } else if rendered.contains('{') {
+                let template_context = HashMap::from([
+                    (
+                        "summary",
+                        if pr_title.trim().is_empty() {
+                            "整理本轮任务变更。".to_string()
+                        } else {
+                            pr_title.clone()
+                        },
+                    ),
+                    ("taskTitle", task.title.clone()),
+                    ("taskPrompt", strip_markdown(&task.prompt)),
+                    ("shortStat", short_stat.clone().if_empty_then("暂无统计")),
+                    (
+                        "changedFiles",
+                        pr_files
+                            .iter()
+                            .map(|file| file.path.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ),
+                    ("changedFilesList", changed_files.clone()),
+                    ("changedFileCount", pr_files.len().to_string()),
+                    ("currentBranch", status.current_branch.clone().if_empty_then("HEAD")),
+                    ("targetBranch", status.base_branch.clone().if_empty_then("main")),
+                    ("prTitle", pr_title.clone()),
+                ]);
+                for (key, value) in &template_context {
+                    rendered = rendered.replace(&format!("{{{key}}}"), value);
+                }
+                rendered.trim().to_string().if_empty_then(&pr_body_default)
+            } else {
+                format!("{rendered}\n\n{pr_body_default}")
+                    .trim()
+                    .to_string()
+                    .if_empty_then(&pr_body_default)
+            }
+        } else {
+            pr_body_default.clone()
+        }
+    } else {
+        pr_body_default.clone()
+    };
     Ok(GitSuggestions {
         commit_message,
         pr_title,

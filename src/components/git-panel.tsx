@@ -1028,6 +1028,17 @@ function GitPanelComponent({
     activeSection === "staged" ? "暂存区" :
     "提交日志"
 
+  useEffect(() => {
+    if (hasStagedFiles) return
+    setCommitMessage((prev) => {
+      if (prev.trim() && prev !== lastSuggestedCommitRef.current) {
+        return prev
+      }
+      lastSuggestedCommitRef.current = ""
+      return ""
+    })
+  }, [hasStagedFiles])
+
   const persistTargetBranch = useCallback(async (branch: string) => {
     const trimmedBranch = branch.trim()
     if (!trimmedBranch || !taskId) return
