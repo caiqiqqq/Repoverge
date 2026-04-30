@@ -122,23 +122,6 @@ Still recommended before the first public release:
 - Recheck that no local database files, logs, API keys, or machine-specific config files are tracked
 - Add a short roadmap / FAQ if you want to guide outside contributors
 
-## 开源准备情况
-
-仓库里已经具备：
-
-- 基础说明文档、许可证、贡献说明和安全策略
-- Issue / PR 模板
-- TypeScript / Rust 基础 CI 检查
-- README 展示截图
-- 运行日志、构建产物和本地环境文件的忽略规则
-
-正式公开前还建议补齐：
-
-- 首个带安装包的 Release
-- GitHub About、Topics 和仓库社交预览图
-- 再检查一遍是否还有本地数据库、日志、密钥或机器相关配置被 Git 跟踪
-- 如果准备长期维护，可以补一个 Roadmap 或 FAQ
-
 ## Contributing
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup and pull request guidance.
