@@ -1582,7 +1582,6 @@ export default function Home() {
         draggingTaskId={draggingTaskId}
         openTaskMenu={openTaskMenu}
         onTaskSearchChange={handleTaskSearchChange}
-        onRefreshTasks={() => { if (selectedProjId) void fetchTasks(selectedProjId) }}
         onOpenCreateTask={handleOpenCreateTask}
         onToggleGroup={toggleGroup}
         onSelectTask={handleSelectTask}

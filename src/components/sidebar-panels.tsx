@@ -11,7 +11,6 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Settings,
   StopCircle,
@@ -196,7 +195,6 @@ interface TaskSidebarProps {
   draggingTaskId: string | null
   openTaskMenu: string | null
   onTaskSearchChange: (value: string) => void
-  onRefreshTasks: () => void
   onOpenCreateTask: () => void
   onToggleGroup: (label: string) => void
   onSelectTask: (task: Task, isSelected: boolean) => void
@@ -219,7 +217,6 @@ function TaskSidebarComponent({
   draggingTaskId,
   openTaskMenu,
   onTaskSearchChange,
-  onRefreshTasks,
   onOpenCreateTask,
   onToggleGroup,
   onSelectTask,
@@ -234,16 +231,7 @@ function TaskSidebarComponent({
       className="flex shrink-0 flex-col bg-[var(--vibe-surface)]"
       style={{ width }}
     >
-      <div className="flex shrink-0 items-center justify-between gap-1 px-2 py-2">
-        <div className="flex items-center gap-1">
-          <button
-            onClick={onRefreshTasks}
-            className="rounded p-1 text-[var(--vibe-text-dim)] hover:bg-[var(--vibe-border)] hover:text-[var(--vibe-text-secondary)]"
-            title="刷新"
-          >
-            <RefreshCw size={13} />
-          </button>
-        </div>
+      <div className="flex shrink-0 items-center justify-end gap-1 px-2 py-2">
         {selectedProject && (
           <button
             onClick={onOpenCreateTask}
