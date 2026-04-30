@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
@@ -653,6 +653,14 @@ pub struct SendChatMessageInput {
     attachment_meta: Option<Vec<Value>>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct RespondRuntimePermissionInput {
+    task_id: String,
+    request_id: String,
+    action: String,
+}
+
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeTerminalCommand {
@@ -818,6 +826,21 @@ impl AssistantRuntimeState {
 
 type SharedRuntimeState = Arc<Mutex<AssistantRuntimeState>>;
 type SharedChild = Arc<Mutex<Child>>;
+type SharedCodexStdin = Arc<Mutex<ChildStdin>>;
+
+#[derive(Debug, Clone)]
+struct PendingRuntimePermissionRequest {
+    request_id: String,
+    approve_payload: Option<Value>,
+    deny_payload: Option<Value>,
+}
+
+#[derive(Clone)]
+struct ActiveCodexAppServerControl {
+    stdin: SharedCodexStdin,
+    state: SharedRuntimeState,
+    pending_permissions: HashMap<String, PendingRuntimePermissionRequest>,
+}
 type SharedServiceProcess = Arc<Mutex<ServiceProcessState>>;
 type SharedTerminalSession = Arc<Mutex<TerminalSession>>;
 
@@ -841,6 +864,8 @@ struct TerminalSession {
 }
 
 static RUNNING_TASKS: LazyLock<Mutex<HashMap<String, SharedChild>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ACTIVE_CODEX_APP_SERVER_CONTROLS: LazyLock<Mutex<HashMap<String, ActiveCodexAppServerControl>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static REVIEW_STOP_REQUESTED: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -941,6 +966,59 @@ fn register_task_process(task_id: &str, child: SharedChild) {
     if let Ok(mut map) = RUNNING_TASKS.lock() {
         map.insert(task_id.to_string(), child);
     }
+}
+
+fn register_active_codex_app_server_control(
+    task_id: &str,
+    stdin: SharedCodexStdin,
+    state: SharedRuntimeState,
+) {
+    if let Ok(mut controls) = ACTIVE_CODEX_APP_SERVER_CONTROLS.lock() {
+        controls.insert(
+            task_id.to_string(),
+            ActiveCodexAppServerControl {
+                stdin,
+                state,
+                pending_permissions: HashMap::new(),
+            },
+        );
+    }
+}
+
+fn unregister_active_codex_app_server_control(task_id: &str) {
+    if let Ok(mut controls) = ACTIVE_CODEX_APP_SERVER_CONTROLS.lock() {
+        controls.remove(task_id);
+    }
+}
+
+fn remember_runtime_permission_request(
+    task_id: &str,
+    request_id: &str,
+    approve_payload: Option<Value>,
+    deny_payload: Option<Value>,
+) {
+    if let Ok(mut controls) = ACTIVE_CODEX_APP_SERVER_CONTROLS.lock() {
+        if let Some(control) = controls.get_mut(task_id) {
+            control.pending_permissions.insert(
+                request_id.to_string(),
+                PendingRuntimePermissionRequest {
+                    request_id: request_id.to_string(),
+                    approve_payload,
+                    deny_payload,
+                },
+            );
+        }
+    }
+}
+
+fn take_runtime_permission_request(
+    task_id: &str,
+    request_id: &str,
+) -> Option<(SharedCodexStdin, SharedRuntimeState, PendingRuntimePermissionRequest)> {
+    let mut controls = ACTIVE_CODEX_APP_SERVER_CONTROLS.lock().ok()?;
+    let control = controls.get_mut(task_id)?;
+    let pending = control.pending_permissions.remove(request_id)?;
+    Some((control.stdin.clone(), control.state.clone(), pending))
 }
 
 fn unregister_task_process(task_id: &str) {
@@ -2572,6 +2650,12 @@ fn send_codex_app_server_request(
     Ok(())
 }
 
+fn send_codex_app_server_payload(stdin: &mut impl Write, payload: &Value) -> CommandResult<()> {
+    writeln!(stdin, "{payload}")?;
+    stdin.flush()?;
+    Ok(())
+}
+
 fn status_from_codex_command_status(status: &str) -> String {
     match status {
         "completed" => "completed".to_string(),
@@ -4005,6 +4089,254 @@ fn upsert_runtime_completion_event(
     );
 }
 
+fn update_runtime_permission_event(
+    state: &mut AssistantRuntimeState,
+    request_id: &str,
+    status: &str,
+    summary: &str,
+    output: Option<String>,
+) {
+    let event_id = format!("permission-{request_id}");
+    let existing = state
+        .events
+        .iter()
+        .find(|event| event.id == event_id)
+        .cloned();
+
+    let Some(existing) = existing else {
+        return;
+    };
+
+    upsert_runtime_event(
+        state,
+        RuntimeChatEvent {
+            id: existing.id,
+            kind: existing.kind,
+            title: existing.title,
+            summary: Some(summary.to_string()),
+            status: status.to_string(),
+            command_id: existing.command_id,
+            file_change_id: existing.file_change_id,
+            text: existing.text,
+            detail: existing.detail,
+            output,
+            tool_call_id: existing.tool_call_id,
+            parent_tool_call_id: existing.parent_tool_call_id,
+            tool_name: existing.tool_name,
+            tool_kind: existing.tool_kind,
+            source: existing.source,
+        },
+    );
+}
+
+fn json_rpc_request_id_key(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn build_codex_approval_event_content(
+    method: &str,
+    params: &Value,
+) -> (String, Option<String>, Option<String>) {
+    match method {
+        "item/commandExecution/requestApproval" => {
+            let command = params
+                .get("command")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| value_to_display_text(params.get("commandActions"), 2000));
+            let cwd = string_field_from_value(params, &["cwd"]);
+            let reason = string_field_from_value(params, &["reason"]);
+            let summary = command.clone().or_else(|| reason.clone());
+            let detail = trim_optional_preview(
+                [
+                    command.map(|value| format!("命令: {value}")),
+                    cwd.map(|value| format!("目录: {value}")),
+                    reason.map(|value| format!("原因: {value}")),
+                    value_to_display_text(params.get("availableDecisions"), 2000)
+                        .map(|value| format!("可选决策:\n{value}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n"),
+                5000,
+            );
+            ("权限请求: 命令执行".to_string(), summary, detail)
+        }
+        "item/fileChange/requestApproval" | "applyPatchApproval" => {
+            let reason = string_field_from_value(params, &["reason"]);
+            let grant_root = string_field_from_value(params, &["grantRoot", "grant_root"]);
+            let summary = reason.clone().or_else(|| grant_root.clone());
+            let detail = trim_optional_preview(
+                [
+                    reason.map(|value| format!("原因: {value}")),
+                    grant_root.map(|value| format!("授权根目录: {value}")),
+                    value_to_display_text(params.get("fileChanges"), 3000)
+                        .map(|value| format!("文件变更:\n{value}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n"),
+                5000,
+            );
+            ("权限请求: 文件修改".to_string(), summary, detail)
+        }
+        "item/permissions/requestApproval" => {
+            let reason = string_field_from_value(params, &["reason"]);
+            let summary = reason.clone().or_else(|| Some("请求额外权限".to_string()));
+            let detail = trim_optional_preview(
+                [
+                    reason.map(|value| format!("原因: {value}")),
+                    value_to_display_text(params.get("permissions"), 3000)
+                        .map(|value| format!("权限内容:\n{value}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n"),
+                5000,
+            );
+            ("权限请求: 扩展权限".to_string(), summary, detail)
+        }
+        "execCommandApproval" => {
+            let command = value_to_display_text(params.get("command"), 2000);
+            let cwd = string_field_from_value(params, &["cwd"]);
+            let reason = string_field_from_value(params, &["reason"]);
+            let summary = command.clone().or_else(|| reason.clone());
+            let detail = trim_optional_preview(
+                [
+                    command.map(|value| format!("命令: {value}")),
+                    cwd.map(|value| format!("目录: {value}")),
+                    reason.map(|value| format!("原因: {value}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n"),
+                5000,
+            );
+            ("权限请求: 命令执行".to_string(), summary, detail)
+        }
+        _ => ("权限请求".to_string(), None, value_to_display_text(Some(params), 5000)),
+    }
+}
+
+fn build_codex_approval_response_payloads(
+    method: &str,
+    request_id: &Value,
+    params: &Value,
+) -> (Option<Value>, Option<Value>) {
+    match method {
+        "item/commandExecution/requestApproval" => (
+            Some(json!({ "id": request_id, "result": { "decision": "accept" } })),
+            Some(json!({ "id": request_id, "result": { "decision": "decline" } })),
+        ),
+        "item/fileChange/requestApproval" => (
+            Some(json!({ "id": request_id, "result": { "decision": "accept" } })),
+            Some(json!({ "id": request_id, "result": { "decision": "decline" } })),
+        ),
+        "applyPatchApproval" => (
+            Some(json!({ "id": request_id, "result": { "decision": "approved" } })),
+            Some(json!({ "id": request_id, "result": { "decision": "denied" } })),
+        ),
+        "execCommandApproval" => (
+            Some(json!({ "id": request_id, "result": { "decision": "approved" } })),
+            Some(json!({ "id": request_id, "result": { "decision": "denied" } })),
+        ),
+        "item/permissions/requestApproval" => (
+            Some(json!({
+                "id": request_id,
+                "result": {
+                    "permissions": params.get("permissions").cloned().unwrap_or(Value::Object(serde_json::Map::new())),
+                    "scope": "turn"
+                }
+            })),
+            Some(json!({
+                "id": request_id,
+                "error": {
+                    "code": -32000,
+                    "message": "Permission denied by user"
+                }
+            })),
+        ),
+        _ => (None, None),
+    }
+}
+
+fn try_handle_codex_app_server_request(
+    message: &Value,
+    state: &SharedRuntimeState,
+) -> CommandResult<bool> {
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let Some(request_id_value) = message.get("id") else {
+        return Ok(false);
+    };
+    let Some(request_id) = json_rpc_request_id_key(request_id_value) else {
+        return Ok(false);
+    };
+
+    let supported = [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "item/permissions/requestApproval",
+        "applyPatchApproval",
+        "execCommandApproval",
+    ];
+    if !supported.contains(&method) {
+        return Ok(false);
+    }
+
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let (approve_payload, deny_payload) =
+        build_codex_approval_response_payloads(method, request_id_value, &params);
+    let (title, summary, detail) = build_codex_approval_event_content(method, &params);
+
+    let mut snapshot = state
+        .lock()
+        .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
+    remember_runtime_permission_request(
+        &snapshot.task_id,
+        &request_id,
+        approve_payload,
+        deny_payload,
+    );
+    upsert_runtime_event(
+        &mut snapshot,
+        RuntimeChatEvent {
+            id: format!("permission-{request_id}"),
+            kind: "permission".to_string(),
+            title,
+            summary,
+            status: "pending".to_string(),
+            command_id: None,
+            file_change_id: None,
+            text: None,
+            detail,
+            output: None,
+            tool_call_id: Some(request_id),
+            parent_tool_call_id: None,
+            tool_name: Some("permission_request".to_string()),
+            tool_kind: Some(method.to_string()),
+            source: Some("codex-cli".to_string()),
+        },
+    );
+    Ok(true)
+}
+
 fn string_field_from_value(value: &Value, keys: &[&str]) -> Option<String> {
     for key in keys {
         if let Some(text) = value
@@ -4206,6 +4538,7 @@ fn handle_acp_style_runtime_event(
             let request_id = string_field_from_value(payload, &["request_id", "requestId", "id"])
                 .unwrap_or_else(|| next_runtime_event_id(state, "permission"));
             let tool_input = acp_tool_input(payload);
+            remember_runtime_permission_request(&state.task_id, &request_id, None, None);
             upsert_runtime_event(
                 state,
                 RuntimeChatEvent {
@@ -7212,10 +7545,11 @@ fn start_codex_app_server_run(
             ))
         }
     })?;
-    let mut stdin = child
+    let stdin = child
         .stdin
         .take()
         .ok_or_else(|| BackendCommandError::new("无法打开 Codex app-server stdin"))?;
+    let stdin = Arc::new(Mutex::new(stdin));
     let stdout = child
         .stdout
         .take()
@@ -7229,6 +7563,7 @@ fn start_codex_app_server_run(
         assistant_message_id.clone(),
         app_handle,
     )));
+    register_active_codex_app_server_control(&task_id, stdin.clone(), state.clone());
     if let Ok(mut snapshot) = state.lock() {
         emit_applied_skill_events(&mut snapshot, &applied_skills);
     }
@@ -7271,15 +7606,20 @@ fn start_codex_app_server_run(
         let mut turn_completed_successfully = false;
         let result: CommandResult<()> = (|| {
             request_id += 1;
-            send_codex_app_server_request(
-                &mut stdin,
-                request_id,
-                "initialize",
-                json!({
-                    "clientInfo": { "name": "repoverge", "version": env!("CARGO_PKG_VERSION") },
-                    "capabilities": Value::Null,
-                }),
-            )?;
+            {
+                let mut stdin = stdin
+                    .lock()
+                    .map_err(|_| BackendCommandError::new("codex app-server stdin lock poisoned"))?;
+                send_codex_app_server_request(
+                    &mut *stdin,
+                    request_id,
+                    "initialize",
+                    json!({
+                        "clientInfo": { "name": "repoverge", "version": env!("CARGO_PKG_VERSION") },
+                        "capabilities": Value::Null,
+                    }),
+                )?;
+            }
 
             let mut active_thread_id = reusable_session.clone().unwrap_or_default();
             let mut thread_ready = false;
@@ -7311,8 +7651,11 @@ fn start_codex_app_server_run(
 
             request_id += 1;
             if reusable_session.is_some() {
+                let mut stdin = stdin
+                    .lock()
+                    .map_err(|_| BackendCommandError::new("codex app-server stdin lock poisoned"))?;
                 send_codex_app_server_request(
-                    &mut stdin,
+                    &mut *stdin,
                     request_id,
                     "thread/resume",
                     json!({
@@ -7325,8 +7668,11 @@ fn start_codex_app_server_run(
                     }),
                 )?;
             } else {
+                let mut stdin = stdin
+                    .lock()
+                    .map_err(|_| BackendCommandError::new("codex app-server stdin lock poisoned"))?;
                 send_codex_app_server_request(
-                    &mut stdin,
+                    &mut *stdin,
                     request_id,
                     "thread/start",
                     json!({
@@ -7354,6 +7700,26 @@ fn start_codex_app_server_run(
                     Ok(value) => value,
                     Err(_) => continue,
                 };
+
+                if try_handle_codex_app_server_request(&message, &state)? {
+                    if last_persist.elapsed().as_millis() >= PREVIEW_PERSIST_DEBOUNCE_MS as u128 {
+                        let assistant_message_id = {
+                            state
+                                .lock()
+                                .map(|snapshot| snapshot.assistant_message_id.clone())
+                                .unwrap_or_default()
+                        };
+                        if !assistant_message_id.is_empty() {
+                            let _ = persist_assistant_preview(
+                                &task_id,
+                                &assistant_message_id,
+                                &state,
+                            );
+                        }
+                        last_persist = Instant::now();
+                    }
+                    continue;
+                }
 
                 if message.get("id").and_then(Value::as_u64) == Some(request_id) {
                     if let Some(result) = message.get("result") {
@@ -7384,8 +7750,11 @@ fn start_codex_app_server_run(
 
             if need_fresh_thread {
                 request_id += 1;
+                let mut stdin = stdin
+                    .lock()
+                    .map_err(|_| BackendCommandError::new("codex app-server stdin lock poisoned"))?;
                 send_codex_app_server_request(
-                    &mut stdin,
+                    &mut *stdin,
                     request_id,
                     "thread/start",
                     json!({
@@ -7411,6 +7780,26 @@ fn start_codex_app_server_run(
                         Ok(value) => value,
                         Err(_) => continue,
                     };
+
+                    if try_handle_codex_app_server_request(&message, &state)? {
+                        if last_persist.elapsed().as_millis() >= PREVIEW_PERSIST_DEBOUNCE_MS as u128 {
+                            let assistant_message_id = {
+                                state
+                                    .lock()
+                                    .map(|snapshot| snapshot.assistant_message_id.clone())
+                                    .unwrap_or_default()
+                            };
+                            if !assistant_message_id.is_empty() {
+                                let _ = persist_assistant_preview(
+                                    &task_id,
+                                    &assistant_message_id,
+                                    &state,
+                                );
+                            }
+                            last_persist = Instant::now();
+                        }
+                        continue;
+                    }
 
                     if message.get("id").and_then(Value::as_u64) == Some(request_id) {
                         if let Some(result) = message.get("result") {
@@ -7452,24 +7841,29 @@ fn start_codex_app_server_run(
             }
 
             request_id += 1;
-            send_codex_app_server_request(
-                &mut stdin,
-                request_id,
-                "turn/start",
-                json!({
-                    "threadId": active_thread_id,
-                    "cwd": workspace_root,
-                    "model": model,
-                    "approvalPolicy": approval_policy,
-                    "input": [
-                        {
-                            "type": "text",
-                            "text": final_prompt,
-                            "text_elements": [],
-                        }
-                    ],
-                }),
-            )?;
+            {
+                let mut stdin = stdin
+                    .lock()
+                    .map_err(|_| BackendCommandError::new("codex app-server stdin lock poisoned"))?;
+                send_codex_app_server_request(
+                    &mut *stdin,
+                    request_id,
+                    "turn/start",
+                    json!({
+                        "threadId": active_thread_id,
+                        "cwd": workspace_root,
+                        "model": model,
+                        "approvalPolicy": approval_policy,
+                        "input": [
+                            {
+                                "type": "text",
+                                "text": final_prompt,
+                                "text_elements": [],
+                            }
+                        ],
+                    }),
+                )?;
+            }
 
             let mut turn_started = false;
             while !turn_completed_successfully {
@@ -7487,6 +7881,26 @@ fn start_codex_app_server_run(
                     Ok(value) => value,
                     Err(_) => continue,
                 };
+
+                if try_handle_codex_app_server_request(&message, &state)? {
+                    if last_persist.elapsed().as_millis() >= PREVIEW_PERSIST_DEBOUNCE_MS as u128 {
+                        let assistant_message_id = {
+                            state
+                                .lock()
+                                .map(|snapshot| snapshot.assistant_message_id.clone())
+                                .unwrap_or_default()
+                        };
+                        if !assistant_message_id.is_empty() {
+                            let _ = persist_assistant_preview(
+                                &task_id,
+                                &assistant_message_id,
+                                &state,
+                            );
+                        }
+                        last_persist = Instant::now();
+                    }
+                    continue;
+                }
 
                 if message.get("id").and_then(Value::as_u64) == Some(request_id) {
                     if message.get("result").is_some() {
@@ -7519,7 +7933,7 @@ fn start_codex_app_server_run(
         })();
 
         let interrupted = consume_review_stop(&task_id);
-        drop(stdin);
+        unregister_active_codex_app_server_control(&task_id);
         if let Ok(mut proc) = shared_child.lock() {
             let _ = proc.kill();
         }
@@ -8434,6 +8848,73 @@ pub fn send_chat_message(
         stored_message,
         user_message_meta,
     )?;
+
+    Ok(HashMap::from([(String::from("ok"), true)]))
+}
+
+#[tauri::command]
+pub fn respond_runtime_permission(
+    input: RespondRuntimePermissionInput,
+) -> CommandResult<HashMap<String, bool>> {
+    let action = input.action.trim().to_lowercase();
+    if action != "approve" && action != "deny" {
+        return Err(BackendCommandError::new("unsupported permission action"));
+    }
+
+    let Some((stdin, state, pending)) =
+        take_runtime_permission_request(&input.task_id, &input.request_id)
+    else {
+        return Err(BackendCommandError::new("未找到待处理的权限请求"));
+    };
+
+    let payload = if action == "approve" {
+        pending.approve_payload.clone()
+    } else {
+        pending.deny_payload.clone()
+    }
+    .ok_or_else(|| BackendCommandError::new("当前权限请求暂不支持该操作"))?;
+
+    if let Err(error) = (|| -> CommandResult<()> {
+        let mut stdin = stdin
+            .lock()
+            .map_err(|_| BackendCommandError::new("codex app-server stdin lock poisoned"))?;
+        send_codex_app_server_payload(&mut *stdin, &payload)
+    })() {
+        remember_runtime_permission_request(
+            &input.task_id,
+            &pending.request_id,
+            pending.approve_payload.clone(),
+            pending.deny_payload.clone(),
+        );
+        return Err(error);
+    }
+
+    let summary = if action == "approve" {
+        "已发送批准"
+    } else {
+        "已发送拒绝"
+    };
+    let output = Some(if action == "approve" {
+        "本地已回写批准结果，等待运行时继续执行。".to_string()
+    } else {
+        "本地已回写拒绝结果，等待运行时处理。".to_string()
+    });
+
+    let assistant_message_id = {
+        let mut snapshot = state
+            .lock()
+            .map_err(|_| BackendCommandError::new("assistant state lock poisoned"))?;
+        update_runtime_permission_event(
+            &mut snapshot,
+            &pending.request_id,
+            "completed",
+            summary,
+            output,
+        );
+        snapshot.assistant_message_id.clone()
+    };
+
+    let _ = persist_assistant_preview(&input.task_id, &assistant_message_id, &state);
 
     Ok(HashMap::from([(String::from("ok"), true)]))
 }

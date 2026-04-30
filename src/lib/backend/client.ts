@@ -1072,6 +1072,26 @@ export async function sendChatMessage(input: {
   }
 }
 
+export async function respondRuntimePermission(input: {
+  taskId: string
+  requestId: string
+  action: "approve" | "deny"
+}) {
+  const tauriCore = await requireTauriCore("当前仅支持桌面端权限响应")
+  try {
+    const payload = await tauriCore.invoke<{ ok: boolean }>("respond_runtime_permission", camelizeTopLevelKeys({
+      input: {
+        task_id: input.taskId,
+        request_id: input.requestId,
+        action: input.action,
+      },
+    }))
+    return { ok: !!payload.ok }
+  } catch (error) {
+    throw parseInvokeError(error, "响应权限请求失败")
+  }
+}
+
 function arrayBufferToBase64(buffer: ArrayBuffer) {
   const bytes = new Uint8Array(buffer)
   let binary = ""

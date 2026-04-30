@@ -39,6 +39,7 @@ import {
   getAssetUrlForPath,
   getChatAttachmentAsset,
   listMessages,
+  respondRuntimePermission,
   sendChatMessage,
   stopTaskForReview,
   subscribeRuntimeStream,
@@ -2007,6 +2008,7 @@ function ProcessEventRow({
   streaming,
   outputOverride,
   onOpenFile,
+  onRespondPermission,
 }: {
   event: ChatEvent
   command?: TerminalCommand
@@ -2018,8 +2020,10 @@ function ProcessEventRow({
   streaming?: boolean
   outputOverride?: string
   onOpenFile?: (filePath: string) => void
+  onRespondPermission?: (requestId: string, action: "approve" | "deny") => Promise<void> | void
 }) {
   const [open, setOpen] = useState(false)
+  const [permissionAction, setPermissionAction] = useState<"approve" | "deny" | null>(null)
   const displayEvent = outputOverride != null ? { ...event, output: outputOverride } : event
   const isToolRow = isToolLikeEvent(event.kind)
   const isEventDetailRow =
@@ -2046,6 +2050,14 @@ function ProcessEventRow({
   const isStatusRow = event.kind === "status"
   const isErrorRow = event.kind === "error"
   const eventUrls = getEventUrls(displayEvent)
+  const permissionRequestId = isPermissionRow
+    ? (event.toolCallId || event.id.replace(/^permission-/, ""))
+    : ""
+  const canRespondPermission =
+    isPermissionRow &&
+    event.status === "pending" &&
+    !!onRespondPermission &&
+    !!permissionRequestId
   const toolInfo = getToolEventInfo(displayEvent)
   const toolStructuredFields = isToolRow ? getToolStructuredFields(displayEvent, toolInfo) : []
   const toolRowTitle = toolInfo.title
@@ -2063,6 +2075,16 @@ function ProcessEventRow({
   const fileStatusIndicator = renderFileStatusIndicator(fileChange)
   const commandRowLabel = getCommandRowLabel(event.title, command)
   const fileRowLabel = getFileRowLabel(fileChange?.filePath)
+
+  const handlePermissionResponse = useCallback(async (action: "approve" | "deny") => {
+    if (!onRespondPermission || !permissionRequestId || permissionAction) return
+    setPermissionAction(action)
+    try {
+      await onRespondPermission(permissionRequestId, action)
+    } finally {
+      setPermissionAction(null)
+    }
+  }, [onRespondPermission, permissionAction, permissionRequestId])
 
   if (event.kind === "text") {
     if (!cleanedTextContent.trim()) return null
@@ -2231,6 +2253,27 @@ function ProcessEventRow({
           )}
         </div>
 
+        {canRespondPermission && (
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { void handlePermissionResponse("approve") }}
+              disabled={permissionAction !== null}
+              className="inline-flex h-7 items-center rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 text-[11px] text-emerald-200 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {permissionAction === "approve" ? <Loader2 size={11} className="animate-spin" /> : "批准"}
+            </button>
+            <button
+              type="button"
+              onClick={() => { void handlePermissionResponse("deny") }}
+              disabled={permissionAction !== null}
+              className="inline-flex h-7 items-center rounded-md border border-red-500/40 bg-red-500/10 px-2.5 text-[11px] text-red-200 transition-colors hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {permissionAction === "deny" ? <Loader2 size={11} className="animate-spin" /> : "拒绝"}
+            </button>
+          </div>
+        )}
+
         {open && hasDetails && (
           <div className="mt-2 space-y-2">
             {event.kind === "thinking" && event.text && (
@@ -2367,11 +2410,13 @@ function AssistantMessageCard({
   streaming = false,
   showCommitSummary = false,
   onOpenFile,
+  onRespondPermission,
 }: {
   message: ChatMessage
   streaming?: boolean
   showCommitSummary?: boolean
   onOpenFile?: (filePath: string) => void
+  onRespondPermission?: (taskId: string, requestId: string, action: "approve" | "deny") => Promise<void> | void
 }) {
   const meta = normalizeChatMessageMeta(message.meta) ?? createEmptyMeta()
   const events = getMessageEvents(meta)
@@ -2460,6 +2505,9 @@ function AssistantMessageCard({
                     isLast={index === group.length - 1}
                     streaming={streaming}
                     onOpenFile={onOpenFile}
+                    onRespondPermission={onRespondPermission
+                      ? (requestId, action) => onRespondPermission(message.task_id, requestId, action)
+                      : undefined}
                   />
                 ))}
               </div>
@@ -2544,6 +2592,7 @@ function VirtualizedMessageRow({
   worktreePath,
   projectDir,
   onOpenFile,
+  onRespondPermission,
   onOpenGit,
   onOpenEditor,
   onHeightChange,
@@ -2555,6 +2604,7 @@ function VirtualizedMessageRow({
   worktreePath?: string
   projectDir: string
   onOpenFile?: (filePath: string) => void
+  onRespondPermission?: (taskId: string, requestId: string, action: "approve" | "deny") => Promise<void> | void
   onOpenGit?: () => void
   onOpenEditor?: () => void
   onHeightChange: (messageId: string, height: number) => void
@@ -2591,6 +2641,7 @@ function VirtualizedMessageRow({
             message={message}
             showCommitSummary={showCommitSummary}
             onOpenFile={onOpenFile}
+            onRespondPermission={onRespondPermission}
           />
           {reviewSummaryVisible && (
             <div className="pl-10">
@@ -4308,6 +4359,19 @@ function ChatPanelComponent({
     updateStreamMessage,
   ])
 
+  const handleRespondPermission = useCallback(async (
+    taskId: string,
+    requestId: string,
+    action: "approve" | "deny",
+  ) => {
+    try {
+      await respondRuntimePermission({ taskId, requestId, action })
+      toast.success(action === "approve" ? "已发送批准" : "已发送拒绝")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "响应权限请求失败")
+    }
+  }, [])
+
   const stopTask = useCallback(async () => {
     try {
       await stopTaskForReview(task.id)
@@ -4383,6 +4447,7 @@ function ChatPanelComponent({
               worktreePath={worktreePath}
               projectDir={projectDir}
               onOpenFile={onOpenFile}
+              onRespondPermission={handleRespondPermission}
               onOpenGit={onOpenGit}
               onOpenEditor={onOpenEditor}
               onHeightChange={handleMessageHeightChange}
@@ -4392,7 +4457,14 @@ function ChatPanelComponent({
 
         {virtualLayout.bottomSpacerHeight > 0 && <div style={{ height: virtualLayout.bottomSpacerHeight }} />}
 
-        {streamMessage && <MemoizedAssistantMessageCard message={streamMessage} streaming onOpenFile={onOpenFile} />}
+        {streamMessage && (
+          <MemoizedAssistantMessageCard
+            message={streamMessage}
+            streaming
+            onOpenFile={onOpenFile}
+            onRespondPermission={handleRespondPermission}
+          />
+        )}
         {streaming && !streamMessage && (
           <div className="pl-12">
             <div className="rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-surface-elevated)]/70 px-4 py-3 text-[var(--vibe-text-dim)]">

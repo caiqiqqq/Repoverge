@@ -79,6 +79,7 @@ pub fn run() {
             backend::delete_task,
             backend::run_task,
             backend::send_chat_message,
+            backend::respond_runtime_permission,
             backend::upload_chat_attachment,
             backend::get_chat_attachment_asset,
             backend::list_messages,
