@@ -1,6 +1,6 @@
 [package]
 name = "repoverge"
-version = "0.1.0"
+version = "0.0.1"
 description = "Repoverge AI 编码任务管理工具"
 authors = []
 edition = "2021"
