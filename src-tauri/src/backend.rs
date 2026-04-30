@@ -5187,7 +5187,7 @@ fn open_output_path(target: &str, reveal: bool, _directory: Option<&str>) -> Com
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let open_target = if reveal {
-            directory.unwrap_or(target)
+            _directory.unwrap_or(target)
         } else {
             target
         };

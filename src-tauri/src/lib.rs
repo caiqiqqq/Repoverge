@@ -8,7 +8,9 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::panic;
 use std::path::PathBuf;
-use tauri::{webview::PageLoadEvent, ActivationPolicy, Manager, RunEvent, WindowEvent};
+#[cfg(target_os = "macos")]
+use tauri::ActivationPolicy;
+use tauri::{webview::PageLoadEvent, Manager, RunEvent, WindowEvent};
 
 fn debug_log(message: &str) {
     let path = PathBuf::from("/tmp/repoverge-debug.log");
