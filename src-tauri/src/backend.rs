@@ -5062,7 +5062,7 @@ fn build_automatic_commit_message(
         ("summary", summary.clone()),
         (
             "shortStat",
-            short_stat.if_empty_then(&format!("{} 个文件变更", staged_files.len())),
+            short_stat.if_empty_then(&format!("{} files changed", staged_files.len())),
         ),
         (
             "currentBranch",
@@ -6846,6 +6846,25 @@ fn normalize_summary_candidate(text: &str, max: usize) -> String {
     truncate_single_line(&strip_markdown(text), max)
 }
 
+fn looks_like_english_summary(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().any(is_cjk_char) {
+        return false;
+    }
+    let ascii_letters = trimmed
+        .chars()
+        .filter(|ch| ch.is_ascii_alphabetic())
+        .count();
+    ascii_letters >= 3
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x20000..=0x2A6DF | 0x2A700..=0x2B73F | 0x2B740..=0x2B81F
+    )
+}
+
 fn is_generic_task_summary(text: &str) -> bool {
     let normalized = strip_markdown(text)
         .chars()
@@ -6897,23 +6916,41 @@ fn primary_changed_label(path: &str) -> String {
     label.if_empty_then("files")
 }
 
+fn file_scope_label(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let segments = normalized
+        .split('/')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    if segments.is_empty() {
+        return "files".to_string();
+    }
+
+    if segments.len() >= 3
+        && segments[0] == "src"
+        && matches!(segments[1], "components" | "lib" | "app")
+    {
+        return primary_changed_label(segments[2]);
+    }
+
+    if segments.len() >= 3 && segments[0] == "src-tauri" && segments[1] == "src" {
+        return primary_changed_label(segments[2]);
+    }
+
+    if segments.len() >= 2 && matches!(segments[0], "docs" | "scripts" | ".github") {
+        return humanize_path_token(segments[1]).if_empty_then("files");
+    }
+
+    primary_changed_label(path)
+}
+
 fn changed_scope_label(files: &[GitFile]) -> String {
     let mut seen = HashSet::new();
     let mut scopes = Vec::new();
 
     for file in files {
-        let normalized = file.path.replace('\\', "/");
-        let top_level = normalized
-            .split('/')
-            .map(str::trim)
-            .find(|segment| !segment.is_empty())
-            .unwrap_or("");
-        let candidate = if top_level.is_empty() {
-            primary_changed_label(&file.path)
-        } else {
-            humanize_path_token(top_level)
-        };
-        let candidate = candidate.if_empty_then("files");
+        let candidate = file_scope_label(&file.path).if_empty_then("files");
         if seen.insert(candidate.clone()) {
             scopes.push(candidate);
         }
@@ -6932,7 +6969,7 @@ fn changed_scope_label(files: &[GitFile]) -> String {
 
 fn summarize_changed_files_for_commit(files: &[GitFile]) -> String {
     if files.is_empty() {
-        return "整理本轮变更".to_string();
+        return "update project files".to_string();
     }
 
     if files.len() == 1 {
@@ -6944,7 +6981,7 @@ fn summarize_changed_files_for_commit(files: &[GitFile]) -> String {
             "R" => "rename",
             _ => "update",
         };
-        return format!("{verb} {label}");
+        return format!("{verb} {label}").if_empty_then("update project files");
     }
 
     let added = files.iter().filter(|file| file.status == "A").count();
@@ -6953,24 +6990,30 @@ fn summarize_changed_files_for_commit(files: &[GitFile]) -> String {
     let scope = changed_scope_label(files);
 
     if added == files.len() {
-        format!("add {scope} changes")
+        format!("add {scope}")
     } else if removed == files.len() {
-        format!("remove {scope} changes")
+        format!("remove {scope}")
     } else if renamed == files.len() {
         format!("rename {scope} files")
     } else {
-        format!("update {scope} changes")
+        format!("update {scope}")
     }
 }
 
 fn build_git_change_summary(task_title: &str, task_prompt: &str, files: &[GitFile]) -> String {
     let title_candidate = normalize_summary_candidate(task_title, 72);
-    if !is_generic_task_summary(&title_candidate) {
+    if looks_like_conventional_commit(&title_candidate) {
+        return title_candidate;
+    }
+    if looks_like_english_summary(&title_candidate) && !is_generic_task_summary(&title_candidate) {
         return title_candidate;
     }
 
     let prompt_candidate = normalize_summary_candidate(&first_meaningful_line(task_prompt), 72);
-    if !is_generic_task_summary(&prompt_candidate) {
+    if looks_like_conventional_commit(&prompt_candidate) {
+        return prompt_candidate;
+    }
+    if looks_like_english_summary(&prompt_candidate) && !is_generic_task_summary(&prompt_candidate) {
         return prompt_candidate;
     }
 
@@ -6984,14 +7027,14 @@ fn build_change_short_stat(files: &[GitFile]) -> String {
 
     let added_lines = files.iter().map(|file| file.added_lines).sum::<usize>();
     let removed_lines = files.iter().map(|file| file.removed_lines).sum::<usize>();
-    let mut parts = vec![format!("{} 个文件变更", files.len())];
+    let mut parts = vec![format!("{} files changed", files.len())];
     if added_lines > 0 {
         parts.push(format!("+{added_lines}"));
     }
     if removed_lines > 0 {
         parts.push(format!("-{removed_lines}"));
     }
-    parts.join("，")
+    parts.join(", ")
 }
 
 fn build_default_commit_message(task_title: &str, task_prompt: &str, files: &[GitFile]) -> String {
@@ -7010,6 +7053,17 @@ fn build_default_commit_message(task_title: &str, task_prompt: &str, files: &[Gi
         &summary,
     );
     truncate_single_line(&format!("{commit_type}: {summary}"), 72)
+}
+
+fn title_case_summary(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut result = first.to_uppercase().collect::<String>();
+    result.push_str(chars.as_str());
+    result
 }
 
 fn parse_claude_line(
@@ -9998,7 +10052,7 @@ pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSugge
     } else {
         status.staged_files.clone()
     };
-    let pr_title = build_git_change_summary(&task.title, &task.prompt, &pr_files);
+    let pr_title = title_case_summary(&build_git_change_summary(&task.title, &task.prompt, &pr_files));
     let short_stat = build_change_short_stat(&pr_files);
     let changed_files = pr_files
         .iter()
@@ -10028,12 +10082,16 @@ pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSugge
                 ("taskPrompt", strip_markdown(&task.prompt)),
                 (
                     "summary",
-                    build_git_change_summary(&task.title, &task.prompt, &commit_files),
+                    title_case_summary(&build_git_change_summary(
+                        &task.title,
+                        &task.prompt,
+                        &commit_files,
+                    )),
                 ),
                 (
                     "shortStat",
                     build_change_short_stat(&commit_files)
-                        .if_empty_then(&format!("{} 个文件变更", commit_files.len())),
+                        .if_empty_then(&format!("{} files changed", commit_files.len())),
                 ),
                 (
                     "currentBranch",
@@ -10089,12 +10147,12 @@ pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSugge
         }
     };
     let pr_body_default = format!(
-        "## 摘要\n{}\n\n## 分支\n- 当前分支：{}\n- 目标分支：{}\n\n## 变更统计\n- {}\n\n## 涉及文件\n{}",
-        if pr_title.trim().is_empty() { "整理本轮任务变更。" } else { &pr_title },
+        "## Summary\n{}\n\n## Branches\n- Current: {}\n- Target: {}\n\n## Change Stats\n- {}\n\n## Files\n{}",
+        if pr_title.trim().is_empty() { "Update project files." } else { &pr_title },
         if status.current_branch.trim().is_empty() { "HEAD" } else { &status.current_branch },
         if status.base_branch.trim().is_empty() { "main" } else { &status.base_branch },
-        if short_stat.trim().is_empty() { "暂无统计" } else { &short_stat },
-        if changed_files.trim().is_empty() { "- 暂无文件列表" } else { &changed_files },
+        if short_stat.trim().is_empty() { "No stats available" } else { &short_stat },
+        if changed_files.trim().is_empty() { "- No files listed" } else { &changed_files },
     );
     let pr_body = if settings.auto_generate_pr_description {
         if settings.use_custom_pr_prompt {
@@ -10106,14 +10164,14 @@ pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSugge
                     (
                         "summary",
                         if pr_title.trim().is_empty() {
-                            "整理本轮任务变更。".to_string()
+                            "Update project files.".to_string()
                         } else {
                             pr_title.clone()
                         },
                     ),
                     ("taskTitle", task.title.clone()),
                     ("taskPrompt", strip_markdown(&task.prompt)),
-                    ("shortStat", short_stat.clone().if_empty_then("暂无统计")),
+                    ("shortStat", short_stat.clone().if_empty_then("No stats available")),
                     (
                         "changedFiles",
                         pr_files
