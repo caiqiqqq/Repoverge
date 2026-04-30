@@ -5037,7 +5037,7 @@ fn build_automatic_commit_message(
         .optional()?
         .ok_or_else(|| BackendCommandError::new("任务不存在"))?;
 
-    let summary = build_git_change_summary(&task.0, &task.1, staged_files);
+    let summary = build_git_change_summary_for_directory(directory, &task.0, &task.1, staged_files);
     let short_stat = build_change_short_stat(staged_files).if_empty_then(
         run_git_allow_failure(directory, &["diff", "--cached", "--shortstat"])
             .trim(),
@@ -5054,7 +5054,7 @@ fn build_automatic_commit_message(
                 .join(" ")
         ),
     );
-    let default_commit = build_default_commit_message(&task.0, &task.1, staged_files);
+    let default_commit = build_default_commit_message(directory, &task.0, &task.1, staged_files);
 
     let template_context = HashMap::from([
         ("taskTitle", task.0.clone()),
@@ -6795,7 +6795,20 @@ fn infer_commit_type(title: &str, summary: &str) -> &'static str {
         "fix"
     } else if regex_like(
         &sample,
-        &["新增", "添加", "实现", "支持", "创建", "feat", "feature"],
+        &[
+            "新增",
+            "添加",
+            "实现",
+            "支持",
+            "创建",
+            "add",
+            "enable",
+            "implement",
+            "support",
+            "create",
+            "feat",
+            "feature",
+        ],
     ) {
         "feat"
     } else if regex_like(&sample, &["重构", "refactor"]) {
@@ -6950,6 +6963,9 @@ fn changed_scope_label(files: &[GitFile]) -> String {
     let mut scopes = Vec::new();
 
     for file in files {
+        if is_supporting_change_file(&file.path) && files.len() > 1 {
+            continue;
+        }
         let candidate = file_scope_label(&file.path).if_empty_then("files");
         if seen.insert(candidate.clone()) {
             scopes.push(candidate);
@@ -6960,11 +6976,62 @@ fn changed_scope_label(files: &[GitFile]) -> String {
     }
 
     match scopes.len() {
-        0 => format!("{} files", files.len()),
+        0 => common_changed_area_label(files),
         1 => scopes[0].clone(),
         2 => format!("{} and {}", scopes[0], scopes[1]),
-        _ => format!("{} files", files.len()),
+        _ => common_changed_area_label(files),
     }
+}
+
+fn is_supporting_change_file(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    let lower = normalized.to_lowercase();
+    matches!(
+        lower.as_str(),
+        "package.json"
+            | "package-lock.json"
+            | "pnpm-lock.yaml"
+            | "yarn.lock"
+            | "cargo.lock"
+            | "src-tauri/cargo.lock"
+    )
+}
+
+fn common_changed_area_label(files: &[GitFile]) -> String {
+    let paths = files
+        .iter()
+        .map(|file| file.path.replace('\\', "/").to_lowercase())
+        .collect::<Vec<_>>();
+
+    if paths.iter().any(|path| path.contains("chat-panel")) {
+        return "chat outputs".to_string();
+    }
+    if paths.iter().any(|path| path.contains("git-panel")) {
+        return "Git panel".to_string();
+    }
+    if paths.iter().any(|path| path.contains("terminal-panel")) {
+        return "terminal panel".to_string();
+    }
+    if paths.iter().any(|path| path.starts_with("src/components/")) {
+        return "UI components".to_string();
+    }
+    if paths.iter().any(|path| path.starts_with("src/app/")) {
+        return "app pages".to_string();
+    }
+    if paths.iter().any(|path| path.starts_with("src/lib/")) {
+        return "app logic".to_string();
+    }
+    if paths.iter().any(|path| path.starts_with("src-tauri/src/")) {
+        return "backend logic".to_string();
+    }
+    if paths
+        .iter()
+        .any(|path| path == "package.json" || path.ends_with("lock.yaml") || path.ends_with(".lock"))
+    {
+        return "dependencies".to_string();
+    }
+
+    "project files".to_string()
 }
 
 fn summarize_changed_files_for_commit(files: &[GitFile]) -> String {
@@ -7000,24 +7067,157 @@ fn summarize_changed_files_for_commit(files: &[GitFile]) -> String {
     }
 }
 
-fn build_git_change_summary(task_title: &str, task_prompt: &str, files: &[GitFile]) -> String {
+fn task_summary_candidate(task_title: &str, task_prompt: &str) -> Option<String> {
     let title_candidate = normalize_summary_candidate(task_title, 72);
     if looks_like_conventional_commit(&title_candidate) {
-        return title_candidate;
+        return Some(title_candidate);
     }
     if looks_like_english_summary(&title_candidate) && !is_generic_task_summary(&title_candidate) {
-        return title_candidate;
+        return Some(title_candidate);
     }
 
     let prompt_candidate = normalize_summary_candidate(&first_meaningful_line(task_prompt), 72);
     if looks_like_conventional_commit(&prompt_candidate) {
-        return prompt_candidate;
+        return Some(prompt_candidate);
     }
     if looks_like_english_summary(&prompt_candidate) && !is_generic_task_summary(&prompt_candidate) {
-        return prompt_candidate;
+        return Some(prompt_candidate);
     }
 
-    summarize_changed_files_for_commit(files)
+    None
+}
+
+fn build_git_change_summary(task_title: &str, task_prompt: &str, files: &[GitFile]) -> String {
+    task_summary_candidate(task_title, task_prompt)
+        .unwrap_or_else(|| summarize_changed_files_for_commit(files))
+}
+
+fn build_git_change_summary_for_directory(
+    directory: &str,
+    task_title: &str,
+    task_prompt: &str,
+    files: &[GitFile],
+) -> String {
+    if let Some(candidate) = task_summary_candidate(task_title, task_prompt) {
+        return candidate;
+    }
+
+    summarize_git_diff_for_commit(directory, files)
+        .unwrap_or_else(|| summarize_changed_files_for_commit(files))
+}
+
+fn summarize_git_diff_for_commit(directory: &str, files: &[GitFile]) -> Option<String> {
+    let diff = run_git_allow_failure(
+        directory,
+        &["diff", "--cached", "--unified=0", "--no-ext-diff"],
+    );
+    let lower = diff.to_lowercase();
+    if lower.trim().is_empty() {
+        return None;
+    }
+
+    let scope = infer_diff_scope(files, &lower);
+    if lower.contains("ansi-to-react")
+        || lower.contains("ansioutput")
+        || lower.contains("normalizeansi")
+        || lower.contains("\\u001b")
+        || lower.contains("\\x1b")
+    {
+        return Some(format!("add ANSI rendering for {scope}"));
+    }
+
+    if lower.contains("commit")
+        && (lower.contains("summary")
+            || lower.contains("message")
+            || lower.contains("default_commit")
+            || lower.contains("commit_message"))
+    {
+        return Some("improve automatic commit message summaries".to_string());
+    }
+
+    if lower.contains("refresh") {
+        return Some(format!("fix refresh behavior in {scope}"));
+    }
+
+    if lower.contains("\"version\"") || lower.contains("version =") {
+        if files.iter().any(|file| {
+            let path = file.path.to_lowercase();
+            path == "package.json"
+                || path.ends_with("cargo.toml")
+                || path.ends_with("tauri.conf.json")
+        }) {
+            return Some("bump app version".to_string());
+        }
+    }
+
+    if let Some(dependency) = added_dependency_name(&diff) {
+        if scope == "dependencies" {
+            return Some(format!("add {dependency} dependency"));
+        }
+        return Some(format!("add {dependency} support to {scope}"));
+    }
+
+    let verb = infer_change_verb(files);
+    Some(format!("{verb} {scope}"))
+}
+
+fn infer_diff_scope(files: &[GitFile], diff_lower: &str) -> String {
+    if diff_lower.contains("chat-panel") || files.iter().any(|file| file.path.contains("chat-panel")) {
+        return "chat outputs".to_string();
+    }
+    if diff_lower.contains("git-panel") || files.iter().any(|file| file.path.contains("git-panel")) {
+        return "Git panel".to_string();
+    }
+    if diff_lower.contains("terminal-panel")
+        || files.iter().any(|file| file.path.contains("terminal-panel"))
+    {
+        return "terminal panel".to_string();
+    }
+    if diff_lower.contains("backend.rs") || files.iter().any(|file| file.path.ends_with("backend.rs")) {
+        return "backend logic".to_string();
+    }
+
+    changed_scope_label(files)
+}
+
+fn added_dependency_name(diff: &str) -> Option<String> {
+    diff.lines()
+        .filter_map(|line| line.strip_prefix('+'))
+        .map(str::trim)
+        .filter(|line| line.starts_with('"') && line.contains("\":"))
+        .filter_map(|line| line.trim_start_matches('"').split_once('"').map(|(name, _)| name))
+        .find(|name| {
+            !matches!(
+                *name,
+                "name"
+                    | "version"
+                    | "private"
+                    | "scripts"
+                    | "dependencies"
+                    | "devDependencies"
+                    | "packageManager"
+            )
+        })
+        .map(str::to_string)
+}
+
+fn infer_change_verb(files: &[GitFile]) -> &'static str {
+    if files.is_empty() {
+        return "update";
+    }
+
+    let added = files.iter().filter(|file| file.status == "A").count();
+    let removed = files.iter().filter(|file| file.status == "D").count();
+    let renamed = files.iter().filter(|file| file.status == "R").count();
+    if added == files.len() {
+        "add"
+    } else if removed == files.len() {
+        "remove"
+    } else if renamed == files.len() {
+        "rename"
+    } else {
+        "update"
+    }
 }
 
 fn build_change_short_stat(files: &[GitFile]) -> String {
@@ -7037,8 +7237,13 @@ fn build_change_short_stat(files: &[GitFile]) -> String {
     parts.join(", ")
 }
 
-fn build_default_commit_message(task_title: &str, task_prompt: &str, files: &[GitFile]) -> String {
-    let summary = build_git_change_summary(task_title, task_prompt, files);
+fn build_default_commit_message(
+    directory: &str,
+    task_title: &str,
+    task_prompt: &str,
+    files: &[GitFile],
+) -> String {
+    let summary = build_git_change_summary_for_directory(directory, task_title, task_prompt, files);
     if looks_like_conventional_commit(&summary) {
         return truncate_single_line(&summary, 72);
     }
@@ -10063,7 +10268,7 @@ pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSugge
     let commit_message = if commit_files.is_empty() {
         String::new()
     } else {
-        let default_commit = build_default_commit_message(&task.title, &task.prompt, &commit_files);
+        let default_commit = build_default_commit_message(&input.directory, &task.title, &task.prompt, &commit_files);
         if settings.auto_generate_commit_message {
             let commit_type = infer_commit_type(
                 &format!("{} {}", task.title, task.prompt),
@@ -10082,7 +10287,8 @@ pub fn get_git_suggestions(input: GitSuggestionsInput) -> CommandResult<GitSugge
                 ("taskPrompt", strip_markdown(&task.prompt)),
                 (
                     "summary",
-                    title_case_summary(&build_git_change_summary(
+                    title_case_summary(&build_git_change_summary_for_directory(
+                        &input.directory,
                         &task.title,
                         &task.prompt,
                         &commit_files,
