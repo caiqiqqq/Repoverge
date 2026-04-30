@@ -2874,6 +2874,13 @@ type ChatComposerAttachment = {
   size: number
 }
 
+type PendingGuidance = {
+  id: string
+  text: string
+  attachments: ChatComposerAttachment[]
+  createdAt: string
+}
+
 type ChatComposerContextRequest = {
   context: ChatContextReference
   nonce: number
@@ -3072,6 +3079,7 @@ function RuntimeSelect({
 
 function ChatComposer({
   busy,
+  pendingGuidanceCount,
   onSend,
   onStop,
   resetKey,
@@ -3084,6 +3092,7 @@ function ChatComposer({
   onUsePlanChange,
 }: {
   busy: boolean
+  pendingGuidanceCount: number
   onSend: (text: string, attachments: ChatComposerAttachment[]) => void
   onStop: () => void
   resetKey: string
@@ -3103,6 +3112,7 @@ function ChatComposer({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const attachmentsRef = useRef<ChatComposerAttachment[]>([])
   const runtimeAgentConfig = AGENT_CONFIG[runtimeConfig.agentType]
+  const hasDraft = input.trim().length > 0 || attachments.length > 0 || contexts.length > 0
 
   useEffect(() => {
     attachmentsRef.current = attachments
@@ -3154,7 +3164,7 @@ function ChatComposer({
 
   const handleSend = useCallback(() => {
     const text = (inputRef.current?.value ?? input).trim()
-    if ((!text && attachments.length === 0 && contexts.length === 0) || busy || uploadingAttachments) return
+    if ((!text && attachments.length === 0 && contexts.length === 0) || uploadingAttachments) return
     const finalMessage = buildMessageFromContexts(text, contexts)
     saveChatComposerDraft(projectId, "")
     setInput("")
@@ -3166,16 +3176,20 @@ function ChatComposer({
       })
       return []
     })
-  }, [attachments, busy, contexts, input, onSend, projectId, uploadingAttachments])
+  }, [attachments, contexts, input, onSend, projectId, uploadingAttachments])
 
   const handlePrimaryAction = useCallback(() => {
     if (uploadingAttachments) return
     if (busy) {
-      onStop()
+      if (hasDraft) {
+        handleSend()
+      } else {
+        onStop()
+      }
       return
     }
     handleSend()
-  }, [busy, handleSend, onStop, uploadingAttachments])
+  }, [busy, handleSend, hasDraft, onStop, uploadingAttachments])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
@@ -3357,9 +3371,14 @@ function ChatComposer({
       <div className="relative">
         <ContextMentionTextarea
           textareaRef={inputRef}
-          textareaClassName="block w-full resize-none bg-transparent pl-4 pr-16 pb-14 pt-4 text-[13.5px] leading-6 text-[var(--vibe-text-primary)] placeholder-[var(--vibe-text-faint)] focus:outline-none"
+          textareaClassName={cn(
+            "block w-full resize-none bg-transparent pl-4 pb-14 pt-4 text-[13.5px] leading-6 text-[var(--vibe-text-primary)] placeholder-[var(--vibe-text-faint)] focus:outline-none",
+            busy && hasDraft ? "pr-28" : "pr-16"
+          )}
           panelClassName="left-4 right-4"
-          placeholder="输入消息，支持 @文件、@文件夹、@diff、$技能、粘贴图片或添加附件..."
+          placeholder={busy
+            ? "任务运行中，输入引导内容，将在当前轮结束后自动发送..."
+            : "输入消息，支持 @文件、@文件夹、@diff、$技能、粘贴图片或添加附件..."}
           projectDirectory={projectDirectory}
           value={input}
           onChange={setInput}
@@ -3368,25 +3387,52 @@ function ChatComposer({
           rows={1}
           minHeight={52}
           maxHeight={200}
-          disabled={busy || uploadingAttachments}
+          disabled={uploadingAttachments}
         />
-        <div className="absolute bottom-3 right-3 flex items-center justify-end">
+        <div className="absolute bottom-3 right-3 flex items-center justify-end gap-2">
+          {busy && hasDraft && (
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={uploadingAttachments}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-600 bg-red-600 text-white transition-colors hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+              title="停止当前任务"
+              aria-label="停止当前任务"
+            >
+              <Square size={12} />
+            </button>
+          )}
           <button
             onClick={handlePrimaryAction}
-            disabled={uploadingAttachments || ((!input.trim() && attachments.length === 0 && contexts.length === 0) && !busy)}
+            disabled={uploadingAttachments || (!hasDraft && !busy)}
+            title={busy ? (hasDraft ? "排队引导" : "停止当前任务") : "发送消息"}
+            aria-label={busy ? (hasDraft ? "排队引导" : "停止当前任务") : "发送消息"}
             className={cn(
               "flex h-8 w-8 items-center justify-center rounded-lg border transition-all",
               busy
-                ? "border-red-600 bg-red-600 text-white hover:bg-red-500"
-                : (input.trim() || attachments.length > 0 || contexts.length > 0) && !uploadingAttachments
+                ? hasDraft
+                  ? "vibe-composer-control text-[var(--vibe-text-primary)] hover:text-[var(--vibe-text-primary)]"
+                  : "border-red-600 bg-red-600 text-white hover:bg-red-500"
+                : hasDraft && !uploadingAttachments
                 ? "vibe-composer-control text-[var(--vibe-text-primary)] hover:text-[var(--vibe-text-primary)]"
                 : "cursor-not-allowed border-transparent bg-[var(--vibe-surface-soft)] text-[var(--vibe-text-faint)]"
             )}
           >
-            {uploadingAttachments ? <Loader2 size={14} className="animate-spin" /> : busy ? <Square size={12} /> : <Send size={14} />}
+            {uploadingAttachments
+              ? <Loader2 size={14} className="animate-spin" />
+              : busy
+              ? hasDraft ? <CornerDownLeft size={14} /> : <Square size={12} />
+              : <Send size={14} />}
           </button>
         </div>
       </div>
+      {busy && (
+        <div className="vibe-composer-divider border-t px-3 py-2 text-[10px] text-[var(--vibe-text-faint)]">
+          {pendingGuidanceCount > 0
+            ? `已有 ${pendingGuidanceCount} 条引导排队，将在当前轮结束后自动发送。`
+            : "当前任务运行中，发送的消息会作为引导排队。"}
+        </div>
+      )}
       <div className="vibe-composer-toolbar vibe-composer-divider border-t px-2.5 pb-2.5 pt-2">
         <div className="flex flex-wrap gap-1.5">
           <button
@@ -3502,6 +3548,8 @@ function ChatPanelComponent({
   const [showCommitSummary, setShowCommitSummary] = useState(false)
   const [reviewSummaryVisible, setReviewSummaryVisible] = useState(false)
   const [hasMoreMessages, setHasMoreMessages] = useState(false)
+  const [pendingGuidance, setPendingGuidance] = useState<PendingGuidance[]>([])
+  const [lastRuntimeDoneAt, setLastRuntimeDoneAt] = useState(0)
   const [runtimeNow, setRuntimeNow] = useState(() => Date.now())
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(0)
@@ -3527,6 +3575,7 @@ function ChatPanelComponent({
   const prependedScrollRef = useRef<{ height: number; top: number } | null>(null)
   const streamDraftRef = useRef<ChatMessage | null>(null)
   const streamEventQueueRef = useRef<RuntimeStreamPayload[]>([])
+  const pendingGuidanceRef = useRef<PendingGuidance[]>([])
   const streamFlushFrameRef = useRef<number | null>(null)
   const scrollToBottomFrameRef = useRef<number | null>(null)
   const scrollToBottomBehaviorRef = useRef<ScrollBehavior>("auto")
@@ -3885,6 +3934,9 @@ function ChatPanelComponent({
     setRuntimeConfig(buildTaskRuntimeConfig(task))
     setShowCommitSummary(false)
     setReviewSummaryVisible(false)
+    setPendingGuidance([])
+    pendingGuidanceRef.current = []
+    setLastRuntimeDoneAt(0)
     prependedScrollRef.current = null
     shouldStickToBottomRef.current = true
     jumpToBottomOnTaskLoadRef.current = true
@@ -3927,6 +3979,10 @@ function ChatPanelComponent({
       latestFeedInfo: latestFeedInfoRef.current,
     })
   }, [hasMoreMessages, messages, streamMessage, task.id])
+
+  useEffect(() => {
+    pendingGuidanceRef.current = pendingGuidance
+  }, [pendingGuidance])
 
   const persistRuntimeConfig = useCallback(async (nextConfig: ChatRuntimeConfig) => {
     try {
@@ -4085,10 +4141,14 @@ function ChatPanelComponent({
       if (payload.event.type === "done") {
         flushRuntimeStreamQueue()
         setStreaming(false)
-        void latestFetchLatestMessagesRef.current()
+        onStatusChange?.("reviewing")
+        void latestFetchLatestMessagesRef.current().finally(() => {
+          setLastRuntimeDoneAt(Date.now())
+        })
         return
       }
 
+      setLastRuntimeDoneAt(0)
       setStreaming(true)
       streamEventQueueRef.current.push(payload)
       scheduleRuntimeStreamFlush()
@@ -4105,7 +4165,7 @@ function ChatPanelComponent({
       clearPendingRuntimeStream()
       unsubscribe?.()
     }
-  }, [clearPendingRuntimeStream, flushRuntimeStreamQueue, isActive, scheduleRuntimeStreamFlush, task.id])
+  }, [clearPendingRuntimeStream, flushRuntimeStreamQueue, isActive, onStatusChange, scheduleRuntimeStreamFlush, task.id])
 
   useEffect(() => {
     latestOnTaskMissingRef.current = onTaskMissing
@@ -4331,10 +4391,37 @@ function ChatPanelComponent({
     })
   }, [task.id])
 
-  const sendMessage = useCallback(async (text: string, attachments: ChatComposerAttachment[]) => {
-    if ((!text && attachments.length === 0) || streaming) return
+  const enqueueGuidance = useCallback((text: string, attachments: ChatComposerAttachment[]) => {
+    if (!text.trim() && attachments.length === 0) return
+
+    const guidance: PendingGuidance = {
+      id: `guidance-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      text,
+      attachments,
+      createdAt: new Date().toISOString(),
+    }
+
+    setPendingGuidance((current) => [...current, guidance])
+    toast.success("引导已排队，当前轮结束后自动发送")
+    shouldStickToBottomRef.current = true
+    scheduleScrollToBottom("smooth")
+  }, [scheduleScrollToBottom])
+
+  const removePendingGuidance = useCallback((id: string) => {
+    setPendingGuidance((current) => {
+      const target = current.find((item) => item.id === id)
+      target?.attachments.forEach((attachment) => {
+        if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+      })
+      return current.filter((item) => item.id !== id)
+    })
+  }, [])
+
+  const sendMessageNow = useCallback(async (text: string, attachments: ChatComposerAttachment[]) => {
+    if (!text.trim() && attachments.length === 0) return
     setShowCommitSummary(false)
     setReviewSummaryVisible(false)
+    setLastRuntimeDoneAt(0)
     onStatusChange?.("running")
     setStreaming(true)
     const draft = createDraft(task.id)
@@ -4398,11 +4485,35 @@ function ChatPanelComponent({
     fetchLatestMessages,
     projectDir,
     runtimeConfig,
-    streaming,
     task.attachments,
     task.id,
     updateStreamMessage,
   ])
+
+  const sendMessage = useCallback((text: string, attachments: ChatComposerAttachment[]) => {
+    if (isTaskBusy) {
+      enqueueGuidance(text, attachments)
+      return
+    }
+    void sendMessageNow(text, attachments)
+  }, [enqueueGuidance, isTaskBusy, sendMessageNow])
+
+  useEffect(() => {
+    if (streaming || pendingGuidance.length === 0) return
+
+    const taskStatusBusy = ["running", "queued"].includes(task.status)
+    if (taskStatusBusy && lastRuntimeDoneAt === 0) return
+
+    const timer = window.setTimeout(() => {
+      const nextGuidance = pendingGuidanceRef.current[0]
+      if (!nextGuidance) return
+
+      setPendingGuidance((current) => current.slice(1))
+      void sendMessageNow(nextGuidance.text, nextGuidance.attachments)
+    }, taskStatusBusy ? 700 : 200)
+
+    return () => window.clearTimeout(timer)
+  }, [lastRuntimeDoneAt, pendingGuidance.length, sendMessageNow, streaming, task.status])
 
   const handleRespondPermission = useCallback(async (
     taskId: string,
@@ -4527,8 +4638,43 @@ function ChatPanelComponent({
 
       <div className="shrink-0 bg-[var(--vibe-surface-status)] px-4 pb-4 pt-3">
         <div className="mx-auto max-w-4xl">
+          {pendingGuidance.length > 0 && (
+            <div className="mb-2 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-surface-canvas)] px-3 py-2">
+              <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[var(--vibe-text-secondary)]">
+                <Clock3 size={12} className="text-[var(--vibe-text-dim)]" />
+                <span>{pendingGuidance.length} 条引导已排队</span>
+              </div>
+              <div className="space-y-1">
+                {pendingGuidance.slice(0, 3).map((guidance, index) => (
+                  <div
+                    key={guidance.id}
+                    className="flex items-start gap-2 rounded-lg bg-[var(--vibe-surface-soft)] px-2.5 py-2 text-[11px] text-[var(--vibe-text-muted)]"
+                  >
+                    <span className="mt-0.5 shrink-0 font-mono text-[10px] text-[var(--vibe-text-ghost)]">#{index + 1}</span>
+                    <span className="min-w-0 flex-1 line-clamp-2 whitespace-pre-wrap break-words">
+                      {guidance.text || `已附加 ${guidance.attachments.length} 个附件`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removePendingGuidance(guidance.id)}
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--vibe-text-faint)] transition-colors hover:bg-[var(--vibe-surface-chip)] hover:text-[var(--vibe-text-secondary)]"
+                      aria-label="取消这条引导"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+                {pendingGuidance.length > 3 && (
+                  <p className="px-1 text-[10px] text-[var(--vibe-text-faint)]">
+                    还有 {pendingGuidance.length - 3} 条会按顺序发送。
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
           <ChatComposer
             busy={isTaskBusy}
+            pendingGuidanceCount={pendingGuidance.length}
             onSend={sendMessage}
             onStop={stopTask}
             resetKey={task.id}

@@ -7882,10 +7882,6 @@ fn finalize_app_server_task_run(
         ),
     };
 
-    if let Ok(mut state) = state.lock() {
-        emit_runtime_stream_event(&mut state, RuntimeStreamEventData::Done { interrupted });
-    }
-
     let completed_at = now_iso();
     if let Ok(conn) = open_db() {
         let _ = conn.execute(
@@ -7901,6 +7897,10 @@ fn finalize_app_server_task_run(
             "UPDATE projects SET updated_at = ? WHERE id = ?",
             params![now_iso(), project_id],
         );
+    }
+
+    if let Ok(mut state) = state.lock() {
+        emit_runtime_stream_event(&mut state, RuntimeStreamEventData::Done { interrupted });
     }
 }
 
@@ -8658,15 +8658,6 @@ fn start_agent_run(
             ),
         };
 
-        if let Ok(mut state) = state.lock() {
-            emit_runtime_stream_event(
-                &mut state,
-                RuntimeStreamEventData::Done {
-                    interrupted: snapshot.3,
-                },
-            );
-        }
-
         let completed_at = now_iso();
         if let Ok(conn) = open_db() {
             let _ = conn.execute(
@@ -8693,6 +8684,15 @@ fn start_agent_run(
             let _ = conn.execute(
                 "UPDATE projects SET updated_at = ? WHERE id = ?",
                 params![now_iso(), project_id],
+            );
+        }
+
+        if let Ok(mut state) = state.lock() {
+            emit_runtime_stream_event(
+                &mut state,
+                RuntimeStreamEventData::Done {
+                    interrupted: snapshot.3,
+                },
             );
         }
     });
