@@ -16,6 +16,7 @@ import {
   StopCircle,
   Trash2,
 } from "lucide-react"
+import packageJson from "../../package.json"
 import type { AgentType, Project, Task } from "@/types"
 import type { ProjectListItem } from "@/lib/backend/client"
 import { cn } from "@/lib/utils"
@@ -175,7 +176,7 @@ function ProjectSidebarComponent({
             <Settings size={13} />
           </button>
         </div>
-        <span className="text-[10px] text-[var(--vibe-text-ghost)]">v1.0.0</span>
+        <span className="text-[10px] text-[var(--vibe-text-ghost)]">v{packageJson.version}</span>
       </div>
     </aside>
   )
