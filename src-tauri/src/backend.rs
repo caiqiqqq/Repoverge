@@ -6583,6 +6583,22 @@ fn resolve_target_branch_name(directory: &str, branch: &str) -> CommandResult<St
     Ok(trimmed.to_string())
 }
 
+fn resolve_sync_source_branch(directory: &str, branch: &str) -> CommandResult<String> {
+    let trimmed = branch.trim();
+    if trimmed.is_empty() {
+        return Err(BackendCommandError::new("branch required"));
+    }
+
+    let ref_exists = run_git(directory, &["rev-parse", "--verify", trimmed]).is_ok()
+        || run_git(directory, &["rev-parse", "--verify", &format!("refs/heads/{trimmed}")]).is_ok()
+        || run_git(directory, &["rev-parse", "--verify", &format!("refs/remotes/{trimmed}")]).is_ok();
+    if ref_exists {
+        return Ok(trimmed.to_string());
+    }
+
+    Err(BackendCommandError::new("目标分支不存在或不可用"))
+}
+
 fn find_target_worktree(directory: &str, branch: &str) -> CommandResult<(String, Option<String>)> {
     let target_branch = resolve_target_branch_name(directory, branch)?;
     let worktree = list_worktrees(directory)
@@ -10629,19 +10645,81 @@ pub fn run_git_action(input: GitActionInput) -> CommandResult<Value> {
                 }
             }
         }
+        "sync-target" => {
+            let branch = input
+                .branch
+                .as_deref()
+                .ok_or_else(|| BackendCommandError::new("branch required"))?;
+            let current_branch = run_git(directory, &["rev-parse", "--abbrev-ref", "HEAD"])?
+                .trim()
+                .to_string();
+            let _ = run_git_allow_failure(directory, &["fetch", "--all", "--prune"]);
+            let source_branch = resolve_sync_source_branch(directory, branch)?;
+            if source_branch == current_branch {
+                return Err(BackendCommandError::new("目标分支和当前分支相同，无需同步"));
+            }
+
+            let merge_result = run_git(
+                directory,
+                &["merge", "--no-edit", "--autostash", &source_branch],
+            );
+            if merge_result.is_err() {
+                let merge_in_progress = !run_git_allow_failure(
+                    directory,
+                    &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                )
+                .trim()
+                .is_empty();
+                let conflict_files = run_git_allow_failure(
+                    directory,
+                    &["diff", "--name-only", "--diff-filter=U"],
+                )
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+
+                if merge_in_progress || !conflict_files.is_empty() {
+                    return Err(BackendCommandError::with_payload(
+                        "同步目标分支出现冲突，请选择手动解决或 AI 解决",
+                        "merge_conflict",
+                        json!({
+                            "conflicts": conflict_files,
+                            "worktreePath": directory,
+                            "currentBranch": current_branch,
+                            "targetBranch": source_branch,
+                            "operation": "sync_from_target",
+                        }),
+                    ));
+                }
+
+                merge_result?;
+            }
+        }
         "abort-merge" => {
             let branch = input
                 .branch
                 .as_deref()
                 .ok_or_else(|| BackendCommandError::new("branch required"))?;
-            let (_, worktree) = find_target_worktree(directory, branch)?;
-            let worktree_path =
-                worktree.ok_or_else(|| BackendCommandError::new("当前没有进行中的合并"))?;
-            let project_root = get_project_root(directory);
-            let merge_root = get_merge_worktree_root(&project_root);
-            run_git(&worktree_path, &["merge", "--abort"])?;
-            if worktree_path.starts_with(merge_root.to_string_lossy().as_ref()) {
-                cleanup_temporary_merge_worktree(&project_root, &worktree_path);
+            let current_merge_in_progress = !run_git_allow_failure(
+                directory,
+                &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            )
+            .trim()
+            .is_empty();
+            if current_merge_in_progress {
+                run_git(directory, &["merge", "--abort"])?;
+            } else {
+                let (_, worktree) = find_target_worktree(directory, branch)?;
+                let worktree_path =
+                    worktree.ok_or_else(|| BackendCommandError::new("当前没有进行中的合并"))?;
+                let project_root = get_project_root(directory);
+                let merge_root = get_merge_worktree_root(&project_root);
+                run_git(&worktree_path, &["merge", "--abort"])?;
+                if worktree_path.starts_with(merge_root.to_string_lossy().as_ref()) {
+                    cleanup_temporary_merge_worktree(&project_root, &worktree_path);
+                }
             }
         }
         _ => return Err(BackendCommandError::new("unknown action")),

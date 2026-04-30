@@ -109,6 +109,7 @@ interface MergeConflictState {
   worktreePath: string
   currentBranch: string
   targetBranch: string
+  operation: "merge-to-target" | "sync-from-target"
 }
 
 type ActiveSection = "committed" | "working" | "staged" | "commits"
@@ -353,6 +354,7 @@ function buildAiConflictResolutionPrompt(conflict: MergeConflictState) {
     "",
     `当前分支: ${conflict.currentBranch}`,
     `目标分支: ${conflict.targetBranch}`,
+    `操作方向: ${conflict.operation === "sync-from-target" ? "同步目标分支到当前工作树" : "合并当前分支到目标分支"}`,
     "",
     "冲突文件：",
     conflictList,
@@ -909,6 +911,8 @@ function GitPanelComponent({
         lastSuggestedCommitRef.current = ""
         setActiveSection("commits")
         toast.success("提交已创建")
+      } else if (action === "sync-target") {
+        toast.success("已同步目标分支到当前工作树")
       } else if (action === "merge") {
         onTaskStatusChange?.("completed")
         await notifyTaskCompleted(taskTitle ?? "任务已成功合并并标记完成")
@@ -923,12 +927,13 @@ function GitPanelComponent({
       }
       return true
     } catch (error) {
-      if (error instanceof BackendError && action === "merge" && error.code === "merge_conflict") {
+      if (error instanceof BackendError && (action === "merge" || action === "sync-target") && error.code === "merge_conflict") {
         const payload = (error.payload ?? null) as {
           conflicts?: unknown
           worktreePath?: unknown
           currentBranch?: unknown
           targetBranch?: unknown
+          operation?: unknown
         } | null
 
         if (
@@ -944,6 +949,7 @@ function GitPanelComponent({
             worktreePath: payload.worktreePath,
             currentBranch: payload.currentBranch,
             targetBranch: payload.targetBranch,
+            operation: payload.operation === "sync_from_target" ? "sync-from-target" : "merge-to-target",
           })
           await fetchStatus(options?.branch ?? null, { force: true })
           return false
@@ -1027,6 +1033,7 @@ function GitPanelComponent({
     !directory ||
     !effectiveTargetBranch ||
     effectiveTargetBranch === (status?.currentBranch ?? "")
+  const syncTargetDisabled = mergeDisabled || !!status?.mergeInProgress
   const activeSectionLabel =
     activeSection === "committed" ? "分支差异" :
     activeSection === "working" ? "工作区" :
@@ -1377,6 +1384,15 @@ function GitPanelComponent({
           </div>
 
           <div className="flex items-center gap-1">
+            <button
+              onClick={() => runAction("sync-target", { branch: effectiveTargetBranch })}
+              disabled={syncTargetDisabled}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-transparent bg-[var(--vibe-surface)] px-3 text-[11px] text-[var(--vibe-text-secondary)] transition-colors hover:border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-chip-hover)] disabled:opacity-50"
+              title="把目标分支同步到当前工作树"
+            >
+              {actionLoading === "sync-target" ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+              同步
+            </button>
             <button
               onClick={openMergeDialog}
               disabled={mergeDisabled}
@@ -1734,7 +1750,9 @@ function GitPanelComponent({
             <div className="border-b border-[var(--vibe-border)] px-5 py-4">
               <div className="text-[15px] font-medium text-[var(--vibe-text-primary)]">检测到合并冲突</div>
               <div className="mt-1 text-[12px] leading-5 text-[var(--vibe-text-dim)]">
-                合并 `{mergeConflictState.currentBranch}` 到 `{mergeConflictState.targetBranch}` 时出现冲突，请选择处理方式。
+                {mergeConflictState.operation === "sync-from-target"
+                  ? `同步 \`${mergeConflictState.targetBranch}\` 到 \`${mergeConflictState.currentBranch}\` 时出现冲突，请选择处理方式。`
+                  : `合并 \`${mergeConflictState.currentBranch}\` 到 \`${mergeConflictState.targetBranch}\` 时出现冲突，请选择处理方式。`}
               </div>
             </div>
             <div className="px-5 py-4">
@@ -1797,7 +1815,9 @@ function GitPanelComponent({
               <div className="min-w-0">
                 <div className="text-[15px] font-medium text-[var(--vibe-text-primary)]">手动解决合并冲突</div>
                 <div className="mt-1 text-[12px] leading-5 text-[var(--vibe-text-dim)]">
-                  已在目标工作树中进入冲突状态。请在编辑器中处理冲突文件，处理完成后返回 Git 面板继续检查或取消合并。
+                  {mergeConflictState.operation === "sync-from-target"
+                    ? "当前工作树已进入冲突状态。请在编辑器中处理冲突文件，处理完成后返回 Git 面板继续检查或取消合并。"
+                    : "已在目标工作树中进入冲突状态。请在编辑器中处理冲突文件，处理完成后返回 Git 面板继续检查或取消合并。"}
                 </div>
               </div>
               <button
@@ -1810,7 +1830,9 @@ function GitPanelComponent({
             </div>
             <div className="space-y-4 px-5 py-4">
               <div className="rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-surface)] px-4 py-3">
-                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--vibe-text-faint)]">合并工作树</div>
+                <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--vibe-text-faint)]">
+                  {mergeConflictState.operation === "sync-from-target" ? "当前工作树" : "合并工作树"}
+                </div>
                 <div className="mt-2 break-all font-mono text-[12px] text-[var(--vibe-text-primary)]">
                   {mergeConflictState.worktreePath}
                 </div>
