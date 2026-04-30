@@ -483,6 +483,7 @@ function GitPanelComponent({
   const lastSuggestedCommitRef = useRef("")
   const lastSuggestedPrTitleRef = useRef("")
   const lastSuggestedPrBodyRef = useRef("")
+  const commitMessageEditedRef = useRef(false)
   const statusCacheRef = useRef(gitStatusCache)
   const diffCacheRef = useRef(gitDiffCache)
   const suggestionsCacheRef = useRef(gitSuggestionsCache)
@@ -533,6 +534,7 @@ function GitPanelComponent({
 
   useEffect(() => {
     setCommitMessage("")
+    commitMessageEditedRef.current = false
     lastSuggestedCommitRef.current = ""
     setEditablePrTitle("")
     setEditablePrBody("")
@@ -596,8 +598,9 @@ function GitPanelComponent({
         const nextPrTitle = cached.prTitle ?? ""
         const nextPrBody = cached.prBody ?? ""
         setCommitMessage((prev) => {
-          if (!prev.trim() || prev === lastSuggestedCommitRef.current) {
+          if (!commitMessageEditedRef.current || !prev.trim() || prev === lastSuggestedCommitRef.current) {
             lastSuggestedCommitRef.current = nextCommitMessage
+            commitMessageEditedRef.current = false
             return nextCommitMessage
           }
           return prev
@@ -636,15 +639,17 @@ function GitPanelComponent({
 
       setCommitMessage((prev) => {
         if (!nextCommitMessage) {
-          if (!prev.trim() || prev === lastSuggestedCommitRef.current) {
+          if (!commitMessageEditedRef.current || !prev.trim() || prev === lastSuggestedCommitRef.current) {
             lastSuggestedCommitRef.current = ""
+            commitMessageEditedRef.current = false
             return ""
           }
           return prev
         }
 
-        if (!prev.trim() || prev === lastSuggestedCommitRef.current) {
+        if (!commitMessageEditedRef.current || !prev.trim() || prev === lastSuggestedCommitRef.current) {
           lastSuggestedCommitRef.current = nextCommitMessage
+          commitMessageEditedRef.current = false
           return nextCommitMessage
         }
         return prev
@@ -1034,6 +1039,7 @@ function GitPanelComponent({
       if (prev.trim() && prev !== lastSuggestedCommitRef.current) {
         return prev
       }
+      commitMessageEditedRef.current = false
       lastSuggestedCommitRef.current = ""
       return ""
     })
@@ -1217,7 +1223,10 @@ function GitPanelComponent({
           <div className="flex items-center gap-2 rounded-xl border border-transparent bg-[var(--vibe-surface)] px-2 py-1">
               <input
                 value={commitMessage}
-                onChange={(e) => setCommitMessage(e.target.value)}
+                onChange={(e) => {
+                  commitMessageEditedRef.current = true
+                  setCommitMessage(e.target.value)
+                }}
                 placeholder={hasStagedFiles ? "输入 commit message..." : "没有可提交的暂存内容"}
                 className="h-8 flex-1 bg-transparent px-2 text-[11px] text-[var(--vibe-text-body)] outline-none placeholder:text-[var(--vibe-text-ghost)]"
               />
