@@ -62,6 +62,7 @@ const MESSAGE_ROW_GAP = 24
 const VIRTUAL_OVERSCAN_PX = 960
 const CHAT_COMPOSER_DRAFT_PREFIX = "repoverge-chat-composer-draft:"
 const LEGACY_CHAT_COMPOSER_DRAFT_PREFIX = "vibe-chat-composer-draft:"
+const RUNTIME_WAITING_EVENT_DELAY_MS = 12_000
 
 let graphemeSegmenter: Intl.Segmenter | null | undefined
 
@@ -2578,18 +2579,31 @@ function ProcessEventRow({
 function AssistantMessageCard({
   message,
   streaming = false,
+  runtimeQuietMs = 0,
   showCommitSummary = false,
   onOpenFile,
   onRespondPermission,
 }: {
   message: ChatMessage
   streaming?: boolean
+  runtimeQuietMs?: number
   showCommitSummary?: boolean
   onOpenFile?: (filePath: string) => void
   onRespondPermission?: (taskId: string, requestId: string, action: "approve" | "deny") => Promise<void> | void
 }) {
   const meta = normalizeChatMessageMeta(message.meta) ?? createEmptyMeta()
-  const events = getMessageEvents(meta)
+  const baseEvents = getMessageEvents(meta)
+  const waitingEvent: ChatEvent | null = streaming && runtimeQuietMs >= RUNTIME_WAITING_EVENT_DELAY_MS
+    ? {
+        id: "runtime-waiting",
+        kind: "status",
+        title: "仍在运行，正在等待模型返回...",
+        summary: `${Math.max(1, Math.floor(runtimeQuietMs / 1000))} 秒无新事件`,
+        status: "pending",
+        source: "runtime",
+      }
+    : null
+  const events = waitingEvent ? [...baseEvents, waitingEvent] : baseEvents
   const commands = meta.commands ?? []
   const fileChanges = meta.fileChanges ?? []
   const todoItems = collectTodoItems(message, events)
@@ -2707,6 +2721,7 @@ const MemoizedAssistantMessageCard = memo(
   (prev, next) =>
     prev.message === next.message &&
     prev.streaming === next.streaming &&
+    prev.runtimeQuietMs === next.runtimeQuietMs &&
     prev.showCommitSummary === next.showCommitSummary
 )
 
@@ -3675,6 +3690,7 @@ function ChatPanelComponent({
   const [hasMoreMessages, setHasMoreMessages] = useState(false)
   const [pendingGuidance, setPendingGuidance] = useState<PendingGuidance[]>([])
   const [lastRuntimeDoneAt, setLastRuntimeDoneAt] = useState(0)
+  const [lastRuntimeActivityAt, setLastRuntimeActivityAt] = useState(() => Date.now())
   const [runtimeNow, setRuntimeNow] = useState(() => Date.now())
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(0)
@@ -3706,6 +3722,7 @@ function ChatPanelComponent({
   const scrollToBottomBehaviorRef = useRef<ScrollBehavior>("auto")
   const jumpToBottomOnTaskLoadRef = useRef(true)
   const isTaskBusy = streaming || ["running", "queued"].includes(task.status)
+  const runtimeQuietMs = isTaskBusy ? Math.max(0, runtimeNow - lastRuntimeActivityAt) : 0
   const lastAssistantMessage = [...messages].reverse().find((message) => message.role === "assistant") ?? null
   const lastAssistantMessageId = lastAssistantMessage?.id
   const latestCommitSuggestion = lastAssistantMessage && !isInterruptedMessage(lastAssistantMessage)
@@ -4062,6 +4079,7 @@ function ChatPanelComponent({
     setPendingGuidance([])
     pendingGuidanceRef.current = []
     setLastRuntimeDoneAt(0)
+    setLastRuntimeActivityAt(Date.now())
     prependedScrollRef.current = null
     shouldStickToBottomRef.current = true
     jumpToBottomOnTaskLoadRef.current = true
@@ -4274,6 +4292,7 @@ function ChatPanelComponent({
       }
 
       setLastRuntimeDoneAt(0)
+      setLastRuntimeActivityAt(Date.now())
       setStreaming(true)
       streamEventQueueRef.current.push(payload)
       scheduleRuntimeStreamFlush()
@@ -4547,6 +4566,7 @@ function ChatPanelComponent({
     setShowCommitSummary(false)
     setReviewSummaryVisible(false)
     setLastRuntimeDoneAt(0)
+    setLastRuntimeActivityAt(Date.now())
     onStatusChange?.("running")
     setStreaming(true)
     const draft = createDraft(task.id)
@@ -4742,6 +4762,7 @@ function ChatPanelComponent({
           <MemoizedAssistantMessageCard
             message={streamMessage}
             streaming
+            runtimeQuietMs={runtimeQuietMs}
             onOpenFile={onOpenFile}
             onRespondPermission={handleRespondPermission}
           />
@@ -4751,7 +4772,11 @@ function ChatPanelComponent({
             <div className="rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-surface-elevated)]/70 px-4 py-3 text-[var(--vibe-text-dim)]">
               <div className="flex items-center gap-2">
                 <Loader2 size={14} className="animate-spin" />
-                <span className="text-[12px]">正在接收消息...</span>
+                <span className="text-[12px]">
+                  {runtimeQuietMs >= RUNTIME_WAITING_EVENT_DELAY_MS
+                    ? `仍在运行，已等待 ${Math.max(1, Math.floor(runtimeQuietMs / 1000))} 秒`
+                    : "正在接收消息..."}
+                </span>
               </div>
             </div>
           </div>
