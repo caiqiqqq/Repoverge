@@ -67,7 +67,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
-            backend::copy_text_to_clipboard,
             backend::get_git_settings,
             backend::update_git_settings,
             backend::apply_git_ignore_settings,

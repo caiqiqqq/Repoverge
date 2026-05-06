@@ -39,7 +39,6 @@ import { AGENT_CONFIG, normalizePermissionMode } from "@/lib/agent-config"
 import {
   getAssetUrlForPath,
   getChatAttachmentAsset,
-  copyTextToSystemClipboard,
   listMessages,
   respondRuntimePermission,
   sendChatMessage,
@@ -96,13 +95,6 @@ async function copyTextToClipboard(text: string): Promise<void> {
     }
   }
 
-  try {
-    await copyTextToSystemClipboard(text)
-    return
-  } catch {
-    // Fall back to the legacy browser copy path below.
-  }
-
   const textarea = document.createElement("textarea")
   textarea.value = text
   textarea.setAttribute("readonly", "")
@@ -149,7 +141,7 @@ function MarkdownCodeCopyButton({ code }: { code: string }) {
 
   return (
     <button
-      className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-[var(--vibe-border)] bg-[var(--vibe-surface-elevated)] text-[var(--vibe-text-muted)] shadow-sm transition-all hover:bg-[var(--vibe-surface-soft)] hover:text-[var(--vibe-text-primary)]"
+      className="cursor-pointer rounded p-1 text-muted-foreground transition-all hover:text-foreground"
       data-streamdown="code-block-copy-button"
       onClick={handleCopy}
       title="复制代码"
@@ -185,12 +177,9 @@ const markdownComponents: StreamdownComponents = {
     const code = extractCodeBlockText(children)
 
     return (
-      <div className="relative">
-        <CodeBlock className={className} code={code} language={language} />
-        <div className="absolute right-3 top-3 z-20">
-          <MarkdownCodeCopyButton code={code} />
-        </div>
-      </div>
+      <CodeBlock className={className} code={code} language={language}>
+        <MarkdownCodeCopyButton code={code} />
+      </CodeBlock>
     )
   },
   h1: ({ children }) => <h1 className="mb-3 mt-5 text-[16px] font-semibold text-[var(--vibe-text-primary)] first:mt-0">{children}</h1>,
