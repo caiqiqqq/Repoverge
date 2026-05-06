@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useState, useEffect, useRef, useCallback, useMemo } from "react"
+import { memo, useState, useEffect, useRef, useCallback, useMemo, isValidElement, type ReactNode } from "react"
 import Ansi from "ansi-to-react"
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter"
 import {
@@ -32,7 +32,7 @@ import {
   Square,
 } from "lucide-react"
 import { toast } from "sonner"
-import { Streamdown } from "streamdown"
+import { CodeBlock, Streamdown } from "streamdown"
 import type { Components as StreamdownComponents, ControlsConfig as StreamdownControlsConfig } from "streamdown"
 import type { AgentType, ChatAttachment, ChatContextReference, ChatEvent, ChatMessage, ChatMessageMeta, ChatRunStats, FileChange, Task, TerminalCommand } from "@/types"
 import { AGENT_CONFIG, normalizePermissionMode } from "@/lib/agent-config"
@@ -75,6 +75,83 @@ function splitIntoGraphemes(text: string): string[] {
   return Array.from(text)
 }
 
+function extractCodeBlockText(children: ReactNode): string {
+  if (typeof children === "string") return children
+  if (typeof children === "number" || typeof children === "bigint") return String(children)
+  if (Array.isArray(children)) return children.map(extractCodeBlockText).join("")
+  if (isValidElement<{ children?: ReactNode }>(children)) return extractCodeBlockText(children.props.children)
+  return ""
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  let clipboardError: unknown
+
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch (error) {
+      clipboardError = error
+    }
+  }
+
+  const textarea = document.createElement("textarea")
+  textarea.value = text
+  textarea.setAttribute("readonly", "")
+  textarea.style.position = "fixed"
+  textarea.style.top = "-9999px"
+  textarea.style.left = "-9999px"
+  document.body.appendChild(textarea)
+  textarea.focus()
+  textarea.select()
+
+  try {
+    if (document.execCommand("copy")) return
+  } finally {
+    document.body.removeChild(textarea)
+  }
+
+  if (clipboardError instanceof Error) throw clipboardError
+  throw new Error("Clipboard copy failed")
+}
+
+function MarkdownCodeCopyButton({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false)
+  const resetTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current)
+    }
+  }, [])
+
+  const handleCopy = useCallback(async () => {
+    try {
+      await copyTextToClipboard(code)
+      setCopied(true)
+      toast.success("已复制")
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      toast.error("复制失败")
+    }
+  }, [code])
+
+  const Icon = copied ? Check : Copy
+
+  return (
+    <button
+      className="cursor-pointer rounded p-1 text-muted-foreground transition-all hover:text-foreground"
+      data-streamdown="code-block-copy-button"
+      onClick={handleCopy}
+      title="复制代码"
+      type="button"
+    >
+      <Icon size={14} />
+    </button>
+  )
+}
+
 const markdownComponents: StreamdownComponents = {
   inlineCode: ({ children, className, ...props }) => (
     <code
@@ -84,6 +161,27 @@ const markdownComponents: StreamdownComponents = {
       {children}
     </code>
   ),
+  code: ({ children, className, ...props }) => {
+    if (!("data-block" in props)) {
+      return (
+        <code
+          className={cn("rounded bg-[var(--vibe-surface-soft)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--vibe-message-accent)]", className)}
+          {...props}
+        >
+          {children}
+        </code>
+      )
+    }
+
+    const language = typeof className === "string" ? className.match(/language-([^\s]+)/)?.[1] ?? "" : ""
+    const code = extractCodeBlockText(children)
+
+    return (
+      <CodeBlock className={className} code={code} language={language}>
+        <MarkdownCodeCopyButton code={code} />
+      </CodeBlock>
+    )
+  },
   h1: ({ children }) => <h1 className="mb-3 mt-5 text-[16px] font-semibold text-[var(--vibe-text-primary)] first:mt-0">{children}</h1>,
   h2: ({ children }) => <h2 className="mb-2 mt-4 text-[14px] font-semibold text-[var(--vibe-text-primary)] first:mt-0">{children}</h2>,
   h3: ({ children }) => <h3 className="mb-1.5 mt-3 text-[13px] font-semibold text-[var(--vibe-text-body)] first:mt-0">{children}</h3>,
