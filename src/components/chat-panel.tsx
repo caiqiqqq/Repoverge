@@ -32,8 +32,13 @@ import {
   Square,
 } from "lucide-react"
 import { toast } from "sonner"
+<<<<<<< HEAD
 import { CodeBlock, Streamdown } from "streamdown"
 import type { Components as StreamdownComponents, ControlsConfig as StreamdownControlsConfig } from "streamdown"
+=======
+import { Streamdown } from "streamdown"
+import type { Components as StreamdownComponents } from "streamdown"
+>>>>>>> parent of 912da33 (docs: update chat outputs)
 import type { AgentType, ChatAttachment, ChatContextReference, ChatEvent, ChatMessage, ChatMessageMeta, ChatRunStats, FileChange, Task, TerminalCommand } from "@/types"
 import { AGENT_CONFIG, normalizePermissionMode } from "@/lib/agent-config"
 import {
@@ -223,21 +228,6 @@ const markdownComponents: StreamdownComponents = {
   ),
 }
 
-const markdownControls: StreamdownControlsConfig = {
-  code: {
-    copy: true,
-    download: false,
-  },
-  table: {
-    copy: true,
-    download: false,
-  },
-  mermaid: {
-    copy: true,
-    download: false,
-  },
-}
-
 function MarkdownContent({
   content,
   streaming,
@@ -253,7 +243,6 @@ function MarkdownContent({
       caret="block"
       parseIncompleteMarkdown
       components={markdownComponents}
-      controls={markdownControls}
     >
       {content}
     </Streamdown>
