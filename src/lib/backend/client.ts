@@ -503,6 +503,15 @@ async function requestBackend<T>(
   }
 }
 
+export async function copyTextToSystemClipboard(text: string) {
+  const payload = await requestBackend<{ ok: boolean }>(
+    "copy_text_to_clipboard",
+    { text },
+    "复制失败",
+  )
+  return payload.ok
+}
+
 function buildGitQuery(input: { directory: string; targetBranch?: string | null; taskId?: string | null }, action: string) {
   const params = new URLSearchParams({
     action,

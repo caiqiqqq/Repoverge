@@ -113,6 +113,74 @@ impl From<std::io::Error> for BackendCommandError {
 
 type CommandResult<T> = Result<T, BackendCommandError>;
 
+fn copy_text_with_command(program: &str, args: &[&str], text: &str) -> CommandResult<()> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes())?;
+    }
+
+    let output = child.wait_with_output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(BackendCommandError::new(if stderr.is_empty() {
+        format!("{program} 写入剪贴板失败")
+    } else {
+        stderr
+    }))
+}
+
+fn copy_text_to_system_clipboard(text: &str) -> CommandResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        return copy_text_with_command("/usr/bin/pbcopy", &[], text);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        return copy_text_with_command(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+            ],
+            text,
+        );
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let candidates: [(&str, &[&str]); 3] = [
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+
+        let mut last_error = String::new();
+        for (program, args) in candidates {
+            match copy_text_with_command(program, args, text) {
+                Ok(()) => return Ok(()),
+                Err(error) => last_error = error.message,
+            }
+        }
+
+        return Err(BackendCommandError::new(if last_error.is_empty() {
+            "当前系统没有可用的剪贴板命令"
+        } else {
+            last_error.as_str()
+        }));
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "snake_case")]
 pub struct AppGitSettings {
@@ -8714,6 +8782,12 @@ fn start_agent_run(
     });
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn copy_text_to_clipboard(text: String) -> CommandResult<HashMap<String, bool>> {
+    copy_text_to_system_clipboard(&text)?;
+    Ok(HashMap::from([(String::from("ok"), true)]))
 }
 
 #[tauri::command]
